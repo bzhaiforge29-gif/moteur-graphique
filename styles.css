@@ -26,6 +26,22 @@ html, body {
   background: var(--bg);
 }
 
+/* ——— Mode ASCII : overlay 2D au-dessus du canvas WebGL (SPEC-V2.md §3) ————————
+   Masqué en mode dither (attribut hidden) : le mode dither reste strictement v1.
+   pointer-events: none — les clics traversent vers le panneau et le canvas. */
+
+#ascii-overlay {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 1;
+}
+
+#ascii-overlay[hidden] { display: none; }
+
 /* ——— Colonne d'interface (bouton + panneau) ——————————————————————————— */
 
 #ui {
@@ -111,6 +127,10 @@ html, body {
   justify-content: space-between;
   gap: 8px;
 }
+
+/* Contrôle désactivé (ex. « Taille ASCII » en mode dither) : grisé mais lisible. */
+.field.is-disabled { opacity: 0.45; }
+.field.is-disabled input[type="range"] { cursor: default; }
 
 .field label,
 .field .field-label {

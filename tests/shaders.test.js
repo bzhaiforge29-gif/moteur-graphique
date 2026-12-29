@@ -8,6 +8,7 @@ import {
   BRIGHT_SHADER,
   BLUR_SHADER,
   FRAGMENT_SHADER,
+  CELL_SHADER,
   MAX_PALETTE_STOPS,
   BAYER_MATRIX_UNIFORM_MAX,
   BLOOM_THRESHOLD,
@@ -23,6 +24,7 @@ const SHADERS = {
   BRIGHT_SHADER,
   BLUR_SHADER,
   FRAGMENT_SHADER,
+  CELL_SHADER,
 };
 
 // Liste d'uniforms attendue par un programme, telle que déclarée dans engine.js.
@@ -53,6 +55,7 @@ test("les uniforms déclarés par chaque passe sont exactement ceux qu'engine.js
     ["BRIGHT_UNIFORMS", "BRIGHT_SHADER"],
     ["BLUR_UNIFORMS", "BLUR_SHADER"],
     ["FINAL_UNIFORMS", "FRAGMENT_SHADER"],
+    ["CELL_UNIFORMS", "CELL_SHADER"],
   ];
   for (const [listName, shaderName] of pairs) {
     const expected = uniformList(listName).sort();
@@ -154,10 +157,10 @@ test("le bloom est en 6 passes : bright-pass, flou H/V séparable en 2 itératio
   assert.ok(BLUR_SHADER.includes("uDirection"), "flou séparable : direction uniforme");
   const blurDeclared = declaredUniforms(BLUR_SHADER);
   assert.ok(blurDeclared.includes("uSource") && blurDeclared.includes("uResolution"));
-  // engine.js : 5 sites de tirage (scène, bright, flou H, flou V, finale) ;
-  // le flou H/V est exécuté BLOOM_BLUR_ITERATIONS fois → 7 tirages par image.
+  // engine.js : 6 sites de tirage (scène, bright, flou H, flou V, finale, cellule ASCII) ;
+  // le flou H/V est exécuté BLOOM_BLUR_ITERATIONS fois → 7 tirages par image (+1 en ASCII).
   const draws = (engineSrc.match(/gl\.drawArrays\(/g) || []).length;
-  assert.equal(draws, 5, "5 sites de tirage : scène, bright-pass, H, V, finale");
+  assert.equal(draws, 6, "6 sites de tirage : scène, bright-pass, H, V, finale, cellule ASCII");
   assert.ok(/for \(let iteration = 0; iteration < BLOOM_BLUR_ITERATIONS/.test(engineSrc), "boucle H/V ×2");
   assert.ok(BLOOM_BLUR_ITERATIONS >= 2, "deux itérations de flou (rayon ≈ 16 px plein rés)");
   assert.equal(BLOOM_BLUR_ITERATIONS, 2);
@@ -166,7 +169,25 @@ test("le bloom est en 6 passes : bright-pass, flou H/V séparable en 2 itératio
   assert.ok(engineSrc.includes("BLOOM_DIVISOR = 2"), "bloom à demi-résolution");
 });
 
-test("les 11 paramètres sont lus par le moteur", () => {
+test("la passe « cellule » du mode ASCII relit t après bloom (SPEC-V2.md §3)", () => {
+  const declared = declaredUniforms(CELL_SHADER);
+  for (const name of ["uScene", "uBloom", "uGrid", "uBloomIntensity"]) {
+    assert.ok(declared.includes(name), `uniform ${name} déclaré dans CELL_SHADER`);
+  }
+  assert.ok(CELL_SHADER.includes("texture(uScene, uv).a"), "t continu lu dans scene.a");
+  assert.ok(CELL_SHADER.includes("texture(uBloom, uv).r"), "bloom lu dans bloom.r");
+  assert.ok(CELL_SHADER.includes("uBloomIntensity * texture(uBloom, uv).r"), "t′ = t + bloom × bloomIntensity");
+  assert.ok(CELL_SHADER.includes("gl_FragCoord.xy / uGrid"), "uv = centre de la cellule");
+  assert.ok(CELL_SHADER.includes("clamp("), "t′ écrêté dans [0,1]");
+
+  // engine.js : programme « cell » créé, cible cols×rows, readPixels de la grille seule.
+  assert.ok(engineSrc.includes('cell: this._createProgram(CELL_SHADER, CELL_UNIFORMS)'), "programme cell lié");
+  assert.ok(engineSrc.includes("gl.readPixels(0, 0, grid.cols, grid.rows"), "readPixels limité à cols×rows");
+  assert.ok(engineSrc.includes("_ensureCellTarget(grid.cols, grid.rows)"), "cible cellulaire recréée au resize");
+  assert.ok(engineSrc.includes("this.overlay.hidden = false"), "overlay affiché en mode ascii");
+});
+
+test("les 13 paramètres sont lus par le moteur", () => {
   for (const key of Object.keys(PARAM_SCHEMA)) {
     const re = new RegExp(`(?:\\bp\\.${key}|this\\.params\\.${key})\\b`);
     assert.ok(re.test(engineSrc), `engine.js utilise p.${key}`);

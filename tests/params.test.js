@@ -5,6 +5,7 @@ import {
   PARAM_SCHEMA,
   BAYER_SIZES,
   SYMMETRY_OPTIONS,
+  RENDER_MODES,
   DEFAULT_PARAMS,
   PRESETS,
   clampParams,
@@ -22,10 +23,12 @@ const NUMERIC_KEYS = [
   "gradientDistortion",
   "zoom",
   "rotation",
+  "asciiSize",
 ];
 
-test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus", () => {
+test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus", () => {
   assert.deepEqual(Object.keys(PARAM_SCHEMA).sort(), [
+    "asciiSize",
     "bayerSize",
     "bloomIntensity",
     "ditherAmount",
@@ -33,6 +36,7 @@ test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus"
     "grainIntensity",
     "noiseScale",
     "palette",
+    "renderMode",
     "rotation",
     "speed",
     "symmetry",
@@ -47,6 +51,7 @@ test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus"
     gradientDistortion: [0, 2, 0.5],
     zoom: [0.5, 6, 1],
     rotation: [0, 360, 17],
+    asciiSize: [6, 24, 10],
   };
   for (const [key, [min, max, def]] of Object.entries(expected)) {
     assert.equal(PARAM_SCHEMA[key].min, min, `${key}.min`);
@@ -56,6 +61,9 @@ test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus"
   }
   assert.equal(PARAM_SCHEMA.zoom.step, 0.05);
   assert.equal(PARAM_SCHEMA.rotation.step, 1);
+  assert.equal(PARAM_SCHEMA.asciiSize.step, 1, "taille ASCII : pas de 1 px");
+  assert.equal(PARAM_SCHEMA.asciiSize.type, "range");
+  assert.equal(PARAM_SCHEMA.asciiSize.label, "Taille ASCII");
   assert.deepEqual(BAYER_SIZES, [2, 4, 8, 16]);
   assert.deepEqual(PARAM_SCHEMA.bayerSize.options, BAYER_SIZES);
   assert.equal(PARAM_SCHEMA.bayerSize.default, 8);
@@ -67,17 +75,25 @@ test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus"
   assert.deepEqual(SYMMETRY_OPTIONS, ["aucune", "miroir H", "miroir V", "quatre"]);
   assert.deepEqual(PARAM_SCHEMA.symmetry.options, SYMMETRY_OPTIONS);
   assert.equal(PARAM_SCHEMA.symmetry.default, "aucune");
-  // Ordre d'affichage : les 3 clés v2 viennent en fin de schéma.
-  assert.deepEqual(Object.keys(PARAM_SCHEMA).slice(-3), ["zoom", "rotation", "symmetry"]);
+  // v2 : mode d'affichage (SPEC-V2.md §0, §3).
+  assert.equal(PARAM_SCHEMA.renderMode.type, "select");
+  assert.deepEqual(RENDER_MODES, ["dither", "ascii"]);
+  assert.deepEqual(PARAM_SCHEMA.renderMode.options, RENDER_MODES);
+  assert.equal(PARAM_SCHEMA.renderMode.default, "dither");
+  assert.equal(PARAM_SCHEMA.renderMode.label, "Mode de rendu");
+  // Ordre d'affichage : les 5 clés v2 viennent en fin de schéma.
+  assert.deepEqual(Object.keys(PARAM_SCHEMA).slice(-5), ["zoom", "rotation", "symmetry", "renderMode", "asciiSize"]);
 });
 
-test("DEFAULT_PARAMS : 11 clés, palette 4 hex, bayerSize 8", () => {
+test("DEFAULT_PARAMS : 13 clés, palette 4 hex, bayerSize 8, mode dither", () => {
   assert.deepEqual(Object.keys(DEFAULT_PARAMS).sort(), Object.keys(PARAM_SCHEMA).sort());
-  assert.equal(Object.keys(DEFAULT_PARAMS).length, 11);
+  assert.equal(Object.keys(DEFAULT_PARAMS).length, 13);
   assert.equal(DEFAULT_PARAMS.palette.length, 4);
   for (const hex of DEFAULT_PARAMS.palette) assert.match(hex, HEX_RE);
   assert.equal(DEFAULT_PARAMS.bayerSize, 8);
   assert.equal(DEFAULT_PARAMS.symmetry, "aucune");
+  assert.equal(DEFAULT_PARAMS.renderMode, "dither");
+  assert.equal(DEFAULT_PARAMS.asciiSize, 10);
   for (const key of NUMERIC_KEYS) assert.equal(DEFAULT_PARAMS[key], PARAM_SCHEMA[key].default);
   assert.deepEqual(clampParams(DEFAULT_PARAMS), DEFAULT_PARAMS);
 });
@@ -92,6 +108,7 @@ test("PRESETS : 5 entrées complètes et déjà dans les bornes", () => {
     for (const hex of preset.palette) assert.match(hex, HEX_RE, `${name} ${hex}`);
     assert.ok(BAYER_SIZES.includes(preset.bayerSize), `${name} bayerSize`);
     assert.ok(SYMMETRY_OPTIONS.includes(preset.symmetry), `${name} symmetry`);
+    assert.ok(RENDER_MODES.includes(preset.renderMode), `${name} renderMode`);
     for (const key of NUMERIC_KEYS) {
       const { min, max } = PARAM_SCHEMA[key];
       assert.ok(preset[key] >= min && preset[key] <= max, `${name}.${key}`);
@@ -100,17 +117,22 @@ test("PRESETS : 5 entrées complètes et déjà dans les bornes", () => {
   }
   // Valeurs v2 des presets intégrés (SPEC-V2.md §6).
   const v2 = {
-    "Terminal 1-bit": [1.2, 0, "aucune"],
-    Braise: [1.15, 30, "aucune"],
-    "Nuit froide": [1.3, 100, "miroir H"],
-    Papier: [1, 17, "quatre"],
-    Aurore: [0.9, 200, "miroir V"],
+    "Terminal 1-bit": [1.2, 0, "aucune", "ascii", 8],
+    Braise: [1.15, 30, "aucune", "dither", 10],
+    "Nuit froide": [1.3, 100, "miroir H", "dither", 10],
+    Papier: [1, 17, "quatre", "dither", 10],
+    Aurore: [0.9, 200, "miroir V", "dither", 10],
   };
-  for (const [name, [zoom, rotation, symmetry]] of Object.entries(v2)) {
+  for (const [name, [zoom, rotation, symmetry, renderMode, asciiSize]] of Object.entries(v2)) {
     assert.equal(PRESETS[name].zoom, zoom, `${name}.zoom`);
     assert.equal(PRESETS[name].rotation, rotation, `${name}.rotation`);
     assert.equal(PRESETS[name].symmetry, symmetry, `${name}.symmetry`);
+    assert.equal(PRESETS[name].renderMode, renderMode, `${name}.renderMode`);
+    assert.equal(PRESETS[name].asciiSize, asciiSize, `${name}.asciiSize`);
   }
+  // « Terminal 1-bit » est la vitrine ASCII ; les autres presets restent en dither (v1).
+  assert.equal(PRESETS["Terminal 1-bit"].renderMode, "ascii");
+  assert.equal(PRESETS["Terminal 1-bit"].asciiSize, 8);
   // Les 5 valeurs de symétrie autres que « aucune » sont bien représentées par les presets.
   assert.ok(new Set(names.map((n) => PRESETS[n].symmetry)).size >= 4, "presets variés en symétrie");
 });
@@ -186,7 +208,7 @@ test("clampParams valide le select texte symmetry : hors options → « aucune �
   for (const raw of [undefined, null, "x", 42, -1, [], {}]) {
     assert.ok(SYMMETRY_OPTIONS.includes(clampParams({ symmetry: raw }).symmetry), `symmetry ${raw}`);
   }
-  // Un état v1 (8 clés) donne un état v2 valide : les 3 clés manquantes prennent leur défaut.
+  // Un état v1 (8 clés) donne un état v2 valide : les 5 clés manquantes prennent leur défaut.
   const v1State = clampParams({
     palette: ["#000000", "#ffffff"],
     speed: 2,
@@ -200,6 +222,33 @@ test("clampParams valide le select texte symmetry : hors options → « aucune �
   assert.equal(v1State.zoom, 1);
   assert.equal(v1State.rotation, 17);
   assert.equal(v1State.symmetry, "aucune");
+  assert.equal(v1State.renderMode, "dither");
+  assert.equal(v1State.asciiSize, 10);
+});
+
+test("clampParams valide renderMode (hors options → dither) et asciiSize (6–24)", () => {
+  for (const ok of RENDER_MODES) {
+    assert.equal(clampParams({ renderMode: ok }).renderMode, ok, `mode autorisé ${ok}`);
+  }
+  for (const raw of ["DITHER", "ascii ", " ascii", "ASCII", "ascii2", "", 0, 1, true, null, undefined, NaN, ["ascii"], { v: "ascii" }]) {
+    assert.equal(clampParams({ renderMode: raw }).renderMode, "dither", `mode refusé ${JSON.stringify(raw)}`);
+  }
+  // asciiSize : borné à 6–24, jamais de NaN.
+  assert.equal(clampParams({ asciiSize: 6 }).asciiSize, 6);
+  assert.equal(clampParams({ asciiSize: 8 }).asciiSize, 8);
+  assert.equal(clampParams({ asciiSize: 24 }).asciiSize, 24);
+  assert.equal(clampParams({ asciiSize: 0 }).asciiSize, 6);
+  assert.equal(clampParams({ asciiSize: -12 }).asciiSize, 6);
+  assert.equal(clampParams({ asciiSize: 999 }).asciiSize, 24);
+  assert.equal(clampParams({ asciiSize: "14" }).asciiSize, 14);
+  for (const raw of [NaN, undefined, null, "abc", Infinity, {}]) {
+    assert.equal(clampParams({ asciiSize: raw }).asciiSize, 10, `asciiSize ${raw} → défaut`);
+  }
+  // Un état v2 « zoom/rotation/symétrie » (11 clés) reste valide : mode dither, taille 10.
+  const v2State = clampParams({ zoom: 2, rotation: 30, symmetry: "quatre", renderMode: "ascii" });
+  assert.equal(v2State.renderMode, "ascii");
+  assert.equal(v2State.asciiSize, 10);
+  assert.equal(v2State.zoom, 2);
 });
 
 test("rotationRadians et symmetryIndex : degrés → radians, nom → code uniforme", () => {

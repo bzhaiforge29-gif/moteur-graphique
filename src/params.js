@@ -1,12 +1,16 @@
 // Modèle de paramètres du moteur : bornes, valeurs par défaut, presets, normalisation.
-// Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, DEFAULT_PARAMS,
-// PRESETS, clampParams(p), rotationRadians(deg), symmetryIndex(name).
+// Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, RENDER_MODES,
+// DEFAULT_PARAMS, PRESETS, clampParams(p), rotationRadians(deg), symmetryIndex(name).
 
 export const BAYER_SIZES = [2, 4, 8, 16];
 
 // Convention v2 (SPEC-V2.md §2) : « miroir H » = gauche↔droite (repli sur x),
 // « miroir V » = haut↔bas (repli sur y). Ne pas inverser.
 export const SYMMETRY_OPTIONS = ["aucune", "miroir H", "miroir V", "quatre"];
+
+// Modes de rendu (SPEC-V2.md §3) : « dither » = v1 strictement inchangé (passe finale
+// WebGL), « ascii » = grille de glyphes sur un overlay 2D au-dessus du canvas.
+export const RENDER_MODES = ["dither", "ascii"];
 
 // Code entier transmis à l'uniform uSymmetry (0..3, ordre de SYMMETRY_OPTIONS).
 const SYMMETRY_CODES = { aucune: 0, "miroir H": 1, "miroir V": 2, quatre: 3 };
@@ -49,6 +53,14 @@ export const PARAM_SCHEMA = {
     options: SYMMETRY_OPTIONS,
     default: "aucune",
   },
+  // ——— v2 : mode d'affichage (SPEC-V2.md §0, §3) ———
+  renderMode: {
+    type: "select",
+    label: "Mode de rendu",
+    options: RENDER_MODES,
+    default: "dither",
+  },
+  asciiSize: { type: "range", label: "Taille ASCII", min: 6, max: 24, step: 1, default: 10 },
 };
 
 export const DEFAULT_PARAMS = {
@@ -63,9 +75,12 @@ export const DEFAULT_PARAMS = {
   zoom: 1.0,
   rotation: 17,
   symmetry: "aucune",
+  renderMode: "dither",
+  asciiSize: 10,
 };
 
-// 5 presets repris de la spec (ALGORITHMES.md §8).
+// 5 presets repris de la spec (ALGORITHMES.md §8, valeurs v2 SPEC-V2.md §6 :
+// « Terminal 1-bit » passe en mode ASCII taille 8, les quatre autres restent en dither).
 export const PRESETS = {
   "Terminal 1-bit": {
     palette: ["#060a06", "#57ff8a"],
@@ -79,6 +94,8 @@ export const PRESETS = {
     zoom: 1.2,
     rotation: 0,
     symmetry: "aucune",
+    renderMode: "ascii",
+    asciiSize: 8,
   },
   Braise: {
     palette: ["#14060a", "#7a1f0a", "#ff7a1a", "#ffe6a0"],
@@ -92,6 +109,8 @@ export const PRESETS = {
     zoom: 1.15,
     rotation: 30,
     symmetry: "aucune",
+    renderMode: "dither",
+    asciiSize: 10,
   },
   "Nuit froide": {
     palette: ["#05070f", "#12203f", "#2f5d8a", "#7fb2c9", "#dfeef2"],
@@ -105,6 +124,8 @@ export const PRESETS = {
     zoom: 1.3,
     rotation: 100,
     symmetry: "miroir H",
+    renderMode: "dither",
+    asciiSize: 10,
   },
   Papier: {
     palette: ["#3a3428", "#b8a98a", "#f2ead8"],
@@ -118,6 +139,8 @@ export const PRESETS = {
     zoom: 1,
     rotation: 17,
     symmetry: "quatre",
+    renderMode: "dither",
+    asciiSize: 10,
   },
   Aurore: {
     palette: ["#0b0620", "#2a1a5e", "#7b2b6b", "#e0525e", "#ffb86b", "#f4f4c0"],
@@ -131,6 +154,8 @@ export const PRESETS = {
     zoom: 0.9,
     rotation: 200,
     symmetry: "miroir V",
+    renderMode: "dither",
+    asciiSize: 10,
   },
 };
 
@@ -185,7 +210,7 @@ export function symmetryIndex(name) {
   return typeof code === "number" ? code : SYMMETRY_CODES.aucune;
 }
 
-// Retourne un objet complet à 11 clés, sans muter l'entrée.
+// Retourne un objet complet à 13 clés, sans muter l'entrée.
 export function clampParams(p = {}) {
   const src = p && typeof p === "object" ? p : {};
   const out = {};

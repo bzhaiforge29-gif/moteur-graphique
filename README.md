@@ -11,7 +11,7 @@ Petit moteur génératif WebGL2 : champ de gradient animé et bruit fBm, palette
 
 ## Paramètres
 
-Les 11 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute valeur absente, non numérique ou hors bornes est ramenée dans la plage ou remplacée par le défaut ; un select texte hors options (ex. `symmetry`) retombe sur son défaut.
+Les 13 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute valeur absente, non numérique ou hors bornes est ramenée dans la plage ou remplacée par le défaut ; un select texte hors options (ex. `symmetry`, `renderMode`) retombe sur son défaut.
 
 | Paramètre | Rôle | Plage | Défaut |
 |---|---|---|---|
@@ -26,10 +26,17 @@ Les 11 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute 
 | `zoom` | Zoom du motif (`p /= zoom`, zoom > 1 grossit ; appliqué avant déformation, gradient et fBm) | 0,5 – 6 (pas 0,05) | `1.00` |
 | `rotation` | Offset d'angle du gradient système en degrés (converti en radians pour `uRotation` ; n'agit que sur les bandes, pas sur le fBm) | 0 – 360 (pas 1°) | `17` |
 | `symmetry` | Repliement des coordonnées avant le champ : `aucune`, `miroir H` (gauche↔droite, repli sur x), `miroir V` (haut↔bas, repli sur y), `quatre` (les deux) | 4 valeurs | `aucune` |
+| `renderMode` | Mode d'affichage : `dither` (v1, passe finale WebGL) ou `ascii` (grille de glyphes sur un overlay 2D) | 2 valeurs | `dither` |
+| `asciiSize` | Taille d'une cellule de caractère en px CSS (mode `ascii` uniquement ; curseur désactivé en mode `dither`) | 6 – 24 (pas 1 px) | `10` |
+
+## Mode ASCII
+
+En `renderMode: "ascii"`, le rendu devient une grille de caractères monospace tirée de la rampe ` .:-=+*#%@` (`src/ascii.js`) : une passe « cellule » lit `t` après bloom dans une petite cible `cols × rows` (un texel par cellule, `readPixels` de quelques dizaines de Ko), puis chaque glyphe est tracé sur un overlay canvas 2D au-dessus du canvas WebGL, coloré par `mapPalette(t, palette)` sur le fond `palette[0]`. La grille est déduite de la taille CSS du canvas, de `asciiSize` et du DPR (l'avance est mesurée par `measureText`, plafond 60 000 cellules), le jitter Bayer de cellule est piloté par `ditherAmount` et `bayerSize`, et la cadence de l'overlay est adaptative (50–500 ms). Le canvas WebGL continue de tourner : c'est lui qui fournit `t`. L'export PNG en mode ASCII compose le fond et l'overlay. En mode `dither`, l'overlay est masqué et le rendu reste strictement celui de la v1.
 
 ## Presets
 
-Le sélecteur « Preset » applique d'un coup les 11 paramètres. Toute retouche manuelle remet le sélecteur sur « Personnalisé ».
+Le sélecteur « Preset » applique d'un coup les 13 paramètres. Toute retouche manuelle remet le sélecteur sur « Personnalisé ».
+`renderMode` / `asciiSize` : `ascii` / `8` pour Terminal 1-bit (vitrine ASCII), `dither` / `10` pour les quatre autres.
 
 | Preset | Palette | `speed` | `noiseScale` | `bloomIntensity` | `bayerSize` | `ditherAmount` | `grainIntensity` | `gradientDistortion` | `zoom` | `rotation` | `symmetry` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -43,7 +50,7 @@ Le sélecteur « Preset » applique d'un coup les 11 paramètres. Toute retouche
 
 Panneau latéral masquable (drawer en bas sous 720 px), construit depuis `PARAM_SCHEMA`.
 
-- **Contrôles** : sélecteur de preset, palette éditable (2 à 6 couleurs : color input, code hexadécimal, ajout/retrait), 8 curseurs avec valeur affichée, 2 selects (taille de Bayer, symétrie).
+- **Contrôles** : sélecteur de preset, palette éditable (2 à 6 couleurs : color input, code hexadécimal, ajout/retrait), 9 curseurs avec valeur affichée, 3 selects (taille de Bayer, symétrie, mode de rendu) ; « Taille ASCII » est désactivé en mode `dither`.
 - **Boutons** : Pause/Lecture, Aléatoire (palette à clarté croissante + paramètres dans des plages lisibles), Réinitialiser (`DEFAULT_PARAMS`), Exporter PNG (scène seule, sans l'interface, lu dans le framebuffer puis encodé en PNG), Masquer/Afficher le panneau.
 - **Persistance** : les derniers réglages sont enregistrés en `localStorage` (clé `moteur-graphique:params:v1`) et relus au chargement ; une sauvegarde absente ou invalide retombe sur `DEFAULT_PARAMS`.
 - **Nom d'export** : `moteur-graphique-AAAAMMJJ-HHmmss.png` (horodatage local).
@@ -61,7 +68,7 @@ Les raccourcis sont ignorés quand un champ de saisie, un select ou un bouton a 
 
 ## Architecture technique
 
-HTML + ES modules natifs, aucun bundler, aucune dépendance. Le rendu se fait en 7 passes WebGL2 sur des cibles hors écran.
+HTML + ES modules natifs, aucun bundler, aucune dépendance. Le rendu se fait en 7 passes WebGL2 sur des cibles hors écran, plus une 8e passe « cellule » en mode ASCII.
 
 | Passe | Cible | Rôle |
 |---|---|---|
@@ -69,23 +76,25 @@ HTML + ES modules natifs, aucun bundler, aucune dépendance. Le rendu se fait en
 | ② bright-pass | FBO ½ résolution | `max(t − 0,60, 0) · smoothstep(0,55, 0,65, t)` |
 | ③–⑥ flou | FBO ½ résolution, ping-pong | gaussien séparable 9 prises (σ = 2,5), H puis V, 2 itérations |
 | ⑦ finale | canvas | `t′ = t + bloomIntensity · bloom`, dithering de Bayer sur l'index (`bayerSize`, `ditherAmount`), palette, encodage gamma 2.2, grain (`grainIntensity`) |
+| ⑧ cellule (ASCII) | FBO `cols × rows` | `t′ = t + bloomIntensity · bloom` au centre de chaque cellule ; lu par `readPixels` et tracé en glyphes sur l'overlay 2D |
 
 Le temps scène est accumulé (`T += dt · speed`), donc le mouvement est indépendant du framerate. Le `DPR` est plafonné à 2 et les cibles sont recréées à chaque changement de taille du canvas (`ResizeObserver` + `resize`).
 
 ### Modules
 
 ```
-index.html        canvas plein écran + conteneur du panneau de contrôle
-styles.css        thème sombre, drawer mobile sous 720 px
-src/params.js     PARAM_SCHEMA, BAYER_SIZES, DEFAULT_PARAMS, PRESETS, clampParams
+index.html        canvas plein écran + overlay ASCII (#ascii-overlay) + conteneur du panneau
+styles.css        thème sombre, drawer mobile sous 720 px, overlay ASCII au-dessus du canvas
+src/params.js     PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, RENDER_MODES, DEFAULT_PARAMS, PRESETS, clampParams
 src/bayer.js      makeBayerMatrix(size), bayerAt(matrix, size, x, y), ditherIndex(...)
 src/palette.js    hexToRgb, rgbToHex, mapPalette(t, palette)
-src/shaders.js    vertex shader plein écran + 4 shaders de passe (scène, bright, flou, finale)
-src/engine.js     Engine(canvas, params) : WebGL2, cibles FBO, resize DPR ≤ 2, boucle rAF, exportPNG()
+src/ascii.js      ASCII_RAMP, asciiGlyph/asciiGlyphIndex, asciiGrid, asciiColorCss, asciiFrameInterval
+src/shaders.js    vertex shader plein écran + 5 shaders de passe (scène, bright, flou, finale, cellule ASCII)
+src/engine.js     Engine(canvas, params, { overlay }) : WebGL2, cibles FBO, resize DPR ≤ 2, boucle rAF, overlay ASCII, exportPNG()
 src/panel.js      panneau de contrôle : DOM, presets, actions, raccourcis clavier
 src/ui-model.js   libellés, ids, valeurs affichées, aléatoire, localStorage, nom d'export
 src/main.js       point d'entrée
-tests/            node --test (params, Bayer, palette, câblage des shaders, interface)
+tests/            node --test (params, Bayer, palette, ASCII, câblage des shaders, interface)
 docs/             capture et texte d'annonce
 ```
 
@@ -104,7 +113,7 @@ Les modules ES ne se chargent pas en `file://` : un serveur local est requis. Na
 node --test
 ```
 
-44 tests, sans dépendance : normalisation des paramètres, matrices et index de Bayer, palette, câblage des shaders (uniformes, constantes de seuil et de flou) et contrat DOM de l'interface.
+62 tests, sans dépendance : normalisation des paramètres, matrices et index de Bayer, palette, grille et glyphes ASCII, câblage des shaders (uniformes, constantes de seuil et de flou) et contrat DOM de l'interface.
 
 ## Licence
 

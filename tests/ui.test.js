@@ -47,7 +47,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-test("UI_LABELS : libellés français exacts pour les 11 paramètres", () => {
+test("UI_LABELS : libellés français exacts pour les 13 paramètres", () => {
   assert.deepEqual(UI_LABELS, {
     palette: "Couleurs de la palette",
     speed: "Vitesse du mouvement",
@@ -60,17 +60,23 @@ test("UI_LABELS : libellés français exacts pour les 11 paramètres", () => {
     zoom: "Zoom",
     rotation: "Rotation",
     symmetry: "Symétrie",
+    renderMode: "Mode de rendu",
+    asciiSize: "Taille ASCII",
   });
   assert.deepEqual(Object.keys(UI_LABELS).sort(), Object.keys(PARAM_SCHEMA).sort());
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.ok(UI_LABELS[key].length > 0, key);
   }
-  assert.deepEqual(Object.keys(UI_LABELS).slice(-3), ["zoom", "rotation", "symmetry"], "ordre du panneau");
+  assert.deepEqual(
+    Object.keys(UI_LABELS).slice(-5),
+    ["zoom", "rotation", "symmetry", "renderMode", "asciiSize"],
+    "ordre du panneau",
+  );
 });
 
-test("controlId et valueId : 11 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
+test("controlId et valueId : 13 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
   const ids = Object.keys(PARAM_SCHEMA).map(controlId);
-  assert.equal(new Set(ids).size, 11);
+  assert.equal(new Set(ids).size, 13);
   assert.deepEqual(ids, [
     "param-palette",
     "param-speed",
@@ -83,6 +89,8 @@ test("controlId et valueId : 11 ids de contrôle uniques, préfixés par le nom 
     "param-zoom",
     "param-rotation",
     "param-symmetry",
+    "param-renderMode",
+    "param-asciiSize",
   ]);
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.match(controlId(key), /^param-[a-zA-Z]+$/);
@@ -110,6 +118,13 @@ test("formatValue : décimales alignées sur le pas du schéma", () => {
   assert.equal(formatValue("rotation", 360), "360");
   assert.equal(formatValue("rotation", NaN), "17");
   assert.equal(formatValue("symmetry", "miroir H"), "miroir H", "select texte rendu tel quel");
+  // v2 : taille ASCII (pas 1 px) → entier sans décimale ; mode de rendu rendu tel quel.
+  assert.equal(formatValue("asciiSize", 10), "10");
+  assert.equal(formatValue("asciiSize", 6), "6");
+  assert.equal(formatValue("asciiSize", 24), "24");
+  assert.equal(formatValue("asciiSize", NaN), "10");
+  assert.equal(formatValue("renderMode", "ascii"), "ascii");
+  assert.equal(formatValue("renderMode", "dither"), "dither");
 });
 
 test("exportFilename : motif moteur-graphique-<horodatage>.png", () => {
@@ -135,12 +150,16 @@ test("localStorage : sauvegarde, relecture, valeurs invalides et absence de stoc
     zoom: 2.35,
     rotation: 300,
     symmetry: "quatre",
+    renderMode: "ascii",
+    asciiSize: 14,
   };
   assert.equal(saveStoredParams(storage, custom), true);
   assert.equal(storage.getItem(STORAGE_KEY), JSON.stringify(clampParams(custom)));
   assert.deepEqual(loadStoredParams(storage), clampParams(custom));
   assert.equal(loadStoredParams(storage).symmetry, "quatre");
   assert.equal(loadStoredParams(storage).zoom, 2.35);
+  assert.equal(loadStoredParams(storage).renderMode, "ascii", "mode d'affichage persisté");
+  assert.equal(loadStoredParams(storage).asciiSize, 14, "taille ASCII persistée");
 
   // Réglages v1 enregistrés (8 clés, sans zoom/rotation/symmetry) : complétés par les défauts,
   // ce qui rend un état v2 valide sans perdre les réglages du visiteur.
@@ -161,6 +180,8 @@ test("localStorage : sauvegarde, relecture, valeurs invalides et absence de stoc
   assert.equal(fromV1.zoom, DEFAULT_PARAMS.zoom);
   assert.equal(fromV1.rotation, DEFAULT_PARAMS.rotation);
   assert.equal(fromV1.symmetry, DEFAULT_PARAMS.symmetry);
+  assert.equal(fromV1.renderMode, "dither", "état v1 → mode dither");
+  assert.equal(fromV1.asciiSize, 10, "état v1 → taille ASCII par défaut");
 
   // Symétrie stockée corrompue → « aucune » (jamais de valeur hors options).
   const badSym = fakeStorage({ [STORAGE_KEY]: JSON.stringify({ symmetry: "diagonale", zoom: 99 }) });
@@ -211,11 +232,14 @@ test("randomParams : cohérent, dans les bornes, idempotent sur clampParams", ()
     assert.ok(p.palette.length >= 3 && p.palette.length <= 5, `seed ${seed} : ${p.palette.length} arrêts`);
     for (const hex of p.palette) assert.match(hex, HEX_RE, `seed ${seed} : ${hex}`);
     assert.ok(BAYER_SIZES.includes(p.bayerSize), `seed ${seed} : bayerSize`);
-    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion", "zoom", "rotation"]) {
+    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion", "zoom", "rotation", "asciiSize"]) {
       const { min, max } = PARAM_SCHEMA[key];
       assert.ok(p[key] >= min && p[key] <= max, `seed ${seed}.${key} = ${p[key]}`);
     }
     assert.ok(PARAM_SCHEMA.symmetry.options.includes(p.symmetry), `seed ${seed}.symmetry = ${p.symmetry}`);
+    assert.equal(p.renderMode, "dither", `seed ${seed} : l'aléatoire ne change pas le mode d'affichage`);
+    assert.equal(p.asciiSize, Math.trunc(p.asciiSize), `seed ${seed} : asciiSize entier (pas 1 px)`);
+    assert.ok(p.asciiSize >= 8 && p.asciiSize <= 16, `seed ${seed} : asciiSize ${p.asciiSize} dans 8..16`);
     assert.equal(p.rotation, Math.trunc(p.rotation), `seed ${seed} : rotation entière (pas 1°)`);
     assert.ok(Math.abs(p.zoom / 0.05 - Math.round(p.zoom / 0.05)) < 1e-9, `seed ${seed} : zoom multiple de 0.05`);
     // v2 : noiseScale suit le zoom (fréquence effective = noiseScale / zoom bornée).
@@ -297,9 +321,9 @@ test("panneau : contrat DOM (index.html + panel.js + styles.css)", () => {
   assert.ok(panelSrc.includes("engine.exportPNG()"), "panel.js : export via Engine.exportPNG");
   assert.ok(panelSrc.includes("exportFilename(new Date())"), "panel.js : nom de fichier horodaté");
 
-  // v2 : les 3 nouveaux contrôles sont générés depuis PARAM_SCHEMA (range → slider,
+  // v2 : les 5 nouveaux contrôles sont générés depuis PARAM_SCHEMA (range → slider,
   // select → options du schéma) et passent par le chemin générique onRangeInput/onSelectChange.
-  for (const key of ["zoom", "rotation", "symmetry"]) {
+  for (const key of ["zoom", "rotation", "symmetry", "renderMode", "asciiSize"]) {
     assert.ok(PARAM_SCHEMA[key], `schéma ${key}`);
     assert.ok(panelSrc.includes("UI_LABELS[key]"), `panel.js : libellé ${key} via UI_LABELS`);
   }
@@ -321,4 +345,17 @@ test("panneau : contrat DOM (index.html + panel.js + styles.css)", () => {
   assert.ok(stylesSrc.includes("@media (max-width: 720px)"), "styles.css : adaptation mobile");
   assert.ok(stylesSrc.includes("#panel[hidden] { display: none; }"), "styles.css : panneau masquable");
   assert.ok(stylesSrc.includes("overflow-y: auto"), "styles.css : panneau défilant sans débordement");
+
+  // v2 ASCII : « Taille ASCII » désactivé en mode dither, overlay 2D déclaré dans le document.
+  assert.ok(panelSrc.includes("function syncRenderMode()"), "panel.js : synchronisation mode de rendu");
+  assert.match(panelSrc, /entry\.input\.disabled = !ascii/, "panel.js : asciiSize désactivé hors mode ascii");
+  assert.ok(panelSrc.includes("syncRenderMode()"), "panel.js : syncRenderMode appelé après changement");
+  assert.match(indexHtml, /<canvas id="ascii-overlay"[^>]*hidden/, "index.html : overlay ASCII masqué au chargement");
+  assert.ok(stylesSrc.includes("#ascii-overlay"), "styles.css : overlay positionné au-dessus du canvas");
+  assert.ok(stylesSrc.includes("pointer-events: none"), "styles.css : overlay transparent aux clics");
+  assert.ok(stylesSrc.includes("#ascii-overlay[hidden] { display: none; }"), "styles.css : overlay masquable");
+  assert.ok(engineSrc.includes("options.overlay"), "engine.js : overlay transmis par main.js");
+  assert.match(engineSrc, /p\.renderMode === "ascii"/, "engine.js : branche ASCII du rendu");
+  assert.match(engineSrc, /this\.overlay\.hidden = true/, "engine.js : overlay masqué en mode dither");
+  assert.ok(engineSrc.includes("drawImage(this.overlay"), "engine.js : export PNG ASCII = composite overlay");
 });

@@ -5,6 +5,8 @@
 //   ③–⑥ BLUR_SHADER  : flou gaussien séparable 9 prises (σ = 2.5), H puis V, 2 itérations
 //   ⑦ FRAGMENT_SHADER: passe finale — t′ = t + bloom × bloomIntensity, dithering de Bayer sur
 //                      l'index, palette, grain, encodage gamma
+//   ⑧ CELL_SHADER    : passe « cellule » du mode ASCII (SPEC-V2.md §3) — cible cols×rows,
+//                      relit t après bloom au centre de chaque cellule
 
 export const MAX_PALETTE_STOPS = 6;
 export const BAYER_MATRIX_UNIFORM_MAX = 256; // 16 × 16
@@ -203,5 +205,25 @@ void main() {
   srgb = clamp(srgb + gr * uGrainIntensity * 0.12 * wL, 0.0, 1.0);
 
   fragColor = vec4(srgb, 1.0);
+}
+`;
+
+// ——— ⑧ Passe « cellule » du mode ASCII (SPEC-V2.md §3) ————————————————————
+// Cible RGBA8 cols×rows : chaque texel = le centre d'une cellule de la grille ASCII.
+// Évite un readPixels plein résolution (3.7 Mo à 1280×720) ; le bloom est déjà calculé.
+export const CELL_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uScene;          // a = t continu
+uniform sampler2D uBloom;          // halo flouté (½ résolution, canal r)
+uniform vec2  uGrid;               // cols, rows
+uniform float uBloomIntensity;
+
+out vec4 fragColor;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uGrid;   // centre de la cellule
+  float t = clamp(texture(uScene, uv).a + uBloomIntensity * texture(uBloom, uv).r, 0.0, 1.0);
+  fragColor = vec4(t, t, t, 1.0);
 }
 `;

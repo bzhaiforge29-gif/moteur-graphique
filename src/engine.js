@@ -4,18 +4,31 @@
 //   ③–⑥ flou gaussien séparable H puis V, deux itérations, ½ résolution
 //   ⑦ passe finale (canvas) : t′ = t + bloom × bloomIntensity, dithering de Bayer sur
 //     l'index, palette, grain, encodage gamma
+//   ⑧ mode ASCII (renderMode = "ascii", SPEC-V2.md §3) : passe « cellule » cols×rows lue
+//     par readPixels, glyphes tracés sur un overlay canvas 2D au-dessus du canvas WebGL
 // Redimensionnement DPR ≤ 2, boucle requestAnimationFrame, temps scène accumulé
-// (T += dt · speed), uniforms reliés aux 11 paramètres.
+// (T += dt · speed), uniforms reliés aux 13 paramètres.
 
-import { makeBayerMatrix } from "./bayer.js";
+import { bayerAt, makeBayerMatrix } from "./bayer.js";
 import { clampParams, DEFAULT_PARAMS, rotationRadians, symmetryIndex } from "./params.js";
 import { hexToRgb } from "./palette.js";
+import {
+  ASCII_RAMP,
+  asciiBackground,
+  asciiCellOffset,
+  asciiColorCss,
+  asciiFont,
+  asciiFrameInterval,
+  asciiGlyphIndex,
+  asciiGrid,
+} from "./ascii.js";
 import {
   VERTEX_SHADER,
   SCENE_SHADER,
   BRIGHT_SHADER,
   BLUR_SHADER,
   FRAGMENT_SHADER,
+  CELL_SHADER,
   MAX_PALETTE_STOPS,
   BAYER_MATRIX_UNIFORM_MAX,
   BLOOM_THRESHOLD,
@@ -56,8 +69,13 @@ const FINAL_UNIFORMS = [
   "uPaletteCount",
 ];
 
+// Passe « cellule » du mode ASCII (SPEC-V2.md §3).
+const CELL_UNIFORMS = ["uScene", "uBloom", "uGrid", "uBloomIntensity"];
+
 export class Engine {
-  constructor(canvas, params = DEFAULT_PARAMS) {
+  // options.overlay : canvas 2D de l'overlay ASCII (élément #ascii-overlay de index.html).
+  // Absent → l'Engine crée l'overlay et l'insère après le canvas.
+  constructor(canvas, params = DEFAULT_PARAMS, options = {}) {
     if (!canvas) throw new Error("Engine : canvas manquant");
     this.canvas = canvas;
     this.gl = canvas.getContext("webgl2", {
@@ -81,10 +99,23 @@ export class Engine {
     this._bayerSize = 0;
     this._targets = null;
 
+    // ASCII : overlay 2D, cible de lecture cols×rows, grille et cadence adaptative.
+    this.cssWidth = 1;
+    this.cssHeight = 1;
+    this.dpr = 1;
+    this._cell = null;
+    this._cellPixels = null;
+    this._grid = null;
+    this._gridKey = "";
+    this._asciiInterval = 0;
+    this._asciiLast = -Infinity;
+    this._initOverlay(options.overlay);
+
     this._initGL();
     this._applyBayerSize();
     this._resize();
     this.render(this.time);
+    this._ready = true; // à partir d'ici, un resize peut redessiner (engine en pause)
 
     this._onResize = () => this._resize();
     this._onVisibility = () => {
@@ -96,6 +127,30 @@ export class Engine {
       this._resizeObserver = new ResizeObserver(this._onResize);
       this._resizeObserver.observe(canvas);
     }
+  }
+
+  // Overlay ASCII : canvas 2D au-dessus du canvas WebGL, masqué en mode dither.
+  _initOverlay(overlay) {
+    let element = overlay && typeof overlay.getContext === "function" ? overlay : null;
+    if (!element) {
+      element = document.createElement("canvas");
+      element.id = "ascii-overlay";
+      element.className = "ascii-overlay";
+      element.setAttribute("aria-hidden", "true");
+      element.style.position = "absolute";
+      element.style.inset = "0";
+      element.style.width = "100vw";
+      element.style.height = "100vh";
+      element.style.pointerEvents = "none";
+      const parent = this.canvas.parentNode;
+      if (parent) parent.insertBefore(element, this.canvas.nextSibling);
+      else document.body.append(element);
+    }
+    const ctx = element.getContext("2d");
+    if (!ctx) throw new Error("Engine : contexte 2D indisponible pour l'overlay ASCII");
+    this.overlay = element;
+    this.ctx2d = ctx;
+    element.hidden = true;
   }
 
   _compile(type, source) {
@@ -142,6 +197,7 @@ export class Engine {
       bright: this._createProgram(BRIGHT_SHADER, BRIGHT_UNIFORMS),
       blur: this._createProgram(BLUR_SHADER, BLUR_UNIFORMS),
       final: this._createProgram(FRAGMENT_SHADER, FINAL_UNIFORMS),
+      cell: this._createProgram(CELL_SHADER, CELL_UNIFORMS),
     };
     this.vao = gl.createVertexArray();
   }
@@ -171,7 +227,19 @@ export class Engine {
       this.canvas.width = width;
       this.canvas.height = height;
     }
+    this.cssWidth = cssWidth;
+    this.cssHeight = cssHeight;
     this.dpr = dpr;
+    // Overlay ASCII : même résolution en px physiques que le canvas WebGL (le DPR ne
+    // change pas la grille, seulement la finesse du tracé).
+    if (this.overlay && (this.overlay.width !== width || this.overlay.height !== height)) {
+      this.overlay.width = width;
+      this.overlay.height = height;
+      this._gridKey = ""; // redimensionnement du canvas 2D → état du contexte réinitialisé
+    }
+    // Redimensionnement pendant une pause : le canvas (et l'overlay ASCII) ont été vidés,
+    // on redessine l'instant courant. Pendant la lecture, la boucle rAF s'en charge.
+    if (this._ready && !this.running) this.render(this.time, true);
   }
 
   // Cible de rendu RGBA8 (texture linéaire, clamp) + framebuffer vérifié.
@@ -227,12 +295,131 @@ export class Engine {
     return this._targets;
   }
 
+  // ——— Mode ASCII (SPEC-V2.md §3) ————————————————————————————————————————————
+
+  // Cible RGBA8 cols×rows de la passe « cellule » + tampon de readPixels associé.
+  _ensureCellTarget(cols, rows) {
+    const c = this._cell;
+    if (c && c.width === cols && c.height === rows) return c;
+    if (c) {
+      this.gl.deleteFramebuffer(c.fbo);
+      this.gl.deleteTexture(c.tex);
+    }
+    this._cell = this._createTarget(cols, rows);
+    this._cellPixels = new Uint8Array(cols * rows * 4);
+    return this._cell;
+  }
+
+  _destroyCellTarget() {
+    const c = this._cell;
+    if (!c) return;
+    this.gl.deleteFramebuffer(c.fbo);
+    this.gl.deleteTexture(c.tex);
+    this._cell = null;
+    this._cellPixels = null;
+  }
+
+  // Géométrie de la grille : mesurée une fois par taille de cellule (et non par cellule),
+  // en px CSS. `measureText("M")` donne l'avance réelle de la police monospace.
+  _buildAsciiGrid() {
+    const ctx = this.ctx2d;
+    const cssWidth = this.cssWidth;
+    const cssHeight = this.cssHeight;
+    const dpr = this.dpr;
+    const size = this.params.asciiSize;
+    const measure = (px) => {
+      ctx.font = asciiFont(px);
+      return ctx.measureText("M").width;
+    };
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    let advance = measure(size);
+    let grid = asciiGrid({ cssWidth, cssHeight, fontSize: size, advance, dpr });
+    if (grid.scaled) {
+      // Plafond de cellules dépassé : la cellule et l'avance ont été agrandies, on
+      // remesure l'avance à la nouvelle taille pour rester juste.
+      advance = measure(grid.fontSize);
+      grid = asciiGrid({ cssWidth, cssHeight, fontSize: grid.fontSize, advance, dpr });
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // on dessine en px CSS
+    ctx.font = asciiFont(grid.fontSize);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    this._grid = grid;
+    this._gridKey = `${cssWidth}x${cssHeight}@${size}/${dpr}`;
+    this._asciiInterval = asciiFrameInterval(grid.cells);
+    // Nouvelle grille (taille de cellule, fenêtre ou DPR changés) : la vue doit être
+    // retracée tout de suite, sans attendre la cadence adaptative.
+    this._asciiLast = -Infinity;
+    return grid;
+  }
+
+  // Passe « cellule » + tracé des glyphes sur l'overlay 2D. Le canvas WebGL vient d'être
+  // rendu (scène et bloom à jour) : la passe lit scene.a + bloom.r au centre de chaque
+  // cellule dans une cible cols×rows, lue par readPixels (l'ordre des lignes est inversé :
+  // voir asciiCellOffset). `force` ignore la cadence adaptative (export PNG, changement
+  // de mode ou de réglage).
+  _drawAscii(T, tg, force = false) {
+    const gl = this.gl;
+    const p = this.params;
+    const ctx = this.ctx2d;
+    const key = `${this.cssWidth}x${this.cssHeight}@${p.asciiSize}/${this.dpr}`;
+    if (!this._grid || key !== this._gridKey) this._buildAsciiGrid();
+    const now = typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+    if (!force && now - this._asciiLast < this._asciiInterval) return;
+
+    const grid = this._grid;
+    const cell = this._ensureCellTarget(grid.cols, grid.rows);
+    {
+      const { program, uniforms: u } = this.programs.cell;
+      gl.useProgram(program);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cell.fbo);
+      gl.viewport(0, 0, grid.cols, grid.rows);
+      this._bindTexture(0, tg.scene.tex, u.uScene);
+      this._bindTexture(1, tg.bloomA.tex, u.uBloom);
+      if (u.uGrid) gl.uniform2f(u.uGrid, grid.cols, grid.rows);
+      if (u.uBloomIntensity) gl.uniform1f(u.uBloomIntensity, p.bloomIntensity);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    const pixels = this._cellPixels || (this._cellPixels = new Uint8Array(grid.cols * grid.rows * 4));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, cell.fbo);
+    gl.readPixels(0, 0, grid.cols, grid.rows, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // Fond = arrêt le plus sombre de la palette, puis un glyphe par cellule non vide.
+    const { cols, rows, pitchX, pitchY } = grid;
+    const matrix = this.bayerMatrix;
+    const bayerSize = p.bayerSize;
+    const amount = p.ditherAmount;
+    const palette = p.palette;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = asciiBackground(palette);
+    ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+    ctx.font = asciiFont(grid.fontSize);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (let j = 0; j < rows; j++) {
+      const y = (j + 0.5) * pitchY;
+      for (let col = 0; col < cols; col++) {
+        const t = pixels[asciiCellOffset(col, j, cols, rows)] / 255;
+        const i = asciiGlyphIndex(t, bayerAt(matrix, bayerSize, col, j), amount, ASCII_RAMP);
+        if (i === 0) continue; // glyphe vide : rien à tracer
+        ctx.fillStyle = asciiColorCss(t, palette);
+        ctx.fillText(ASCII_RAMP[i], (col + 0.5) * pitchX, y);
+      }
+    }
+    this._asciiLast = now;
+    this._asciiCellCount = cols * rows;
+  }
+
   // Met à jour les paramètres (fusion partielle possible), sans saut de phase.
   setParams(patch = {}) {
     const merged = { ...this.params, ...(patch && typeof patch === "object" ? patch : {}) };
     this.params = clampParams(merged);
     this._applyBayerSize();
-    if (!this.running) this.render(this.time);
+    this._asciiLast = -Infinity; // tout réglage change la vue ASCII : tracé immédiat
+    if (!this.running) this.render(this.time, true);
     return this.getParams();
   }
 
@@ -247,7 +434,7 @@ export class Engine {
     if (location) gl.uniform1i(location, unit);
   }
 
-  render(T = this.time) {
+  render(T = this.time, forceAscii = false) {
     const gl = this.gl;
     const p = this.params;
     const width = Math.max(1, this.canvas.width);
@@ -343,16 +530,45 @@ export class Engine {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
+    // ——— ⑧ Mode ASCII : overlay 2D au-dessus du canvas WebGL (masqué en mode dither) ——
+    if (p.renderMode === "ascii") {
+      if (this.overlay.hidden) {
+        this.overlay.hidden = false;
+        this._asciiLast = -Infinity; // première vue ASCII : tracé immédiat
+      }
+      this._drawAscii(T, tg, forceAscii);
+    } else if (!this.overlay.hidden) {
+      this.overlay.hidden = true; // le mode dither reste strictement identique à v1
+    }
+
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  // PNG de la scène seule (aucun élément d'interface) : rendu de l'instant courant puis
-  // lecture du framebuffer par défaut — preserveDrawingBuffer vaut false, un toBlob()
-  // différé serait vide. L'origine WebGL étant en bas à gauche, les lignes sont inversées
-  // avant l'encodage PNG par un canvas 2D.
+  // PNG de la scène seule (aucun élément d'interface). En mode dither : rendu de l'instant
+  // courant puis lecture du framebuffer par défaut — preserveDrawingBuffer vaut false, un
+  // toBlob() différé serait vide ; l'origine WebGL étant en bas à gauche, les lignes sont
+  // inversées avant l'encodage PNG par un canvas 2D. En mode ASCII (SPEC-V2.md §3) : la
+  // vue est composite — fond (palette[0]) + overlay ASCII — dans un canvas temporaire.
   async exportPNG() {
+    if (this.params.renderMode === "ascii") {
+      this.render(this.time, true); // vue ASCII de l'instant courant (overlay à jour)
+      const width = Math.max(1, this.overlay.width);
+      const height = Math.max(1, this.overlay.height);
+      const surface = document.createElement("canvas");
+      surface.width = width;
+      surface.height = height;
+      const ctx = surface.getContext("2d");
+      if (!ctx) throw new Error("Engine : contexte 2D indisponible pour l'export");
+      ctx.fillStyle = asciiBackground(this.params.palette);
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(this.overlay, 0, 0);
+      const blob = await new Promise((resolve) => surface.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Engine : encodage PNG impossible");
+      return blob;
+    }
+
     const gl = this.gl;
     this.render(this.time);
     const width = Math.max(1, this.canvas.width);
@@ -393,6 +609,10 @@ export class Engine {
       const dt = Math.max(0, Math.min(Number.isFinite(raw) ? raw : 0, DT_MAX));
       this._last = now;
       this.time += dt * this.params.speed;
+      // Changement de DPR ou de taille sans événement resize (zoom navigateur, écran
+      // secondaire) : la grille ASCII et l'overlay doivent suivre.
+      const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+      if (dpr !== this.dpr) this._resize();
       this.render(this.time);
       this._raf = requestAnimationFrame(frame);
     };
@@ -412,6 +632,7 @@ export class Engine {
     if (this._resizeObserver) this._resizeObserver.disconnect();
     const gl = this.gl;
     this._destroyTargets();
+    this._destroyCellTarget();
     for (const { program } of Object.values(this.programs)) gl.deleteProgram(program);
     gl.deleteVertexArray(this.vao);
   }

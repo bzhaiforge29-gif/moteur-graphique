@@ -6,10 +6,11 @@ import { initPanel } from "./panel.js";
 import { defaultStorage, loadStoredParams } from "./ui-model.js";
 
 const canvas = document.getElementById("scene");
+const overlay = document.getElementById("ascii-overlay");
 const status = document.getElementById("status");
 
 try {
-  const engine = new Engine(canvas, loadStoredParams(defaultStorage()));
+  const engine = new Engine(canvas, loadStoredParams(defaultStorage()), { overlay });
   engine.start();
   window.engine = engine;
   window.panel = initPanel(engine, { status });

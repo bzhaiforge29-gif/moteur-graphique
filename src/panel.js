@@ -1,4 +1,4 @@
-// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (11 contrôles + presets),
+// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (13 contrôles + presets),
 // câble pause/aléatoire/réinitialisation/export PNG, les raccourcis clavier et la
 // sauvegarde des derniers réglages en localStorage. Aucune dépendance externe.
 
@@ -181,11 +181,12 @@ export function initPanel(engine, options = {}) {
       for: id,
       text: formatValue(key, params[key]),
     });
-    fields.set(key, { input, output });
-    return h("div", { class: "field" }, [
+    const fieldEl = h("div", { class: "field" }, [
       h("div", { class: "field-head" }, [h("label", { for: id, text: UI_LABELS[key] }), output]),
       input,
     ]);
+    fields.set(key, { input, output, fieldEl });
+    return fieldEl;
   }
 
   function buildSelectField(key) {
@@ -287,7 +288,8 @@ export function initPanel(engine, options = {}) {
     persist();
   }
 
-  // Select générique : bayerSize (numérique) et symmetry (texte) passent le même chemin.
+  // Select générique : bayerSize (numérique), symmetry et renderMode (texte) passent le
+  // même chemin.
   function onSelectChange(key, raw) {
     const schema = PARAM_SCHEMA[key];
     const value = typeof schema.default === "number" ? Number(raw) : raw;
@@ -295,8 +297,18 @@ export function initPanel(engine, options = {}) {
     engine.setParams({ [key]: params[key] });
     const entry = fields.get(key);
     if (entry) entry.input.value = String(params[key]);
+    syncRenderMode();
     setPresetCustom();
     persist();
+  }
+
+  // « Taille ASCII » n'a de sens qu'en mode ascii : curseur désactivé (et grisé) en dither.
+  function syncRenderMode() {
+    const entry = fields.get("asciiSize");
+    if (!entry) return;
+    const ascii = params.renderMode === "ascii";
+    entry.input.disabled = !ascii;
+    if (entry.fieldEl) entry.fieldEl.classList.toggle("is-disabled", !ascii);
   }
 
   function syncAll() {
@@ -312,6 +324,7 @@ export function initPanel(engine, options = {}) {
       }
     }
     syncPalette();
+    syncRenderMode();
   }
 
   // ——— Presets ——————————————————————————————————————————————————————————
@@ -351,7 +364,8 @@ export function initPanel(engine, options = {}) {
   }
 
   function applyRandom() {
-    applyParams(randomParams());
+    // Le mode d'affichage courant est conservé (Aléatoire change l'image, pas la vue).
+    applyParams({ ...randomParams(), renderMode: params.renderMode });
   }
 
   function applyReset() {

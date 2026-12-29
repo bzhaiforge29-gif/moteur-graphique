@@ -17,6 +17,8 @@ export const UI_LABELS = {
   zoom: "Zoom",
   rotation: "Rotation",
   symmetry: "Symétrie",
+  renderMode: "Mode de rendu",
+  asciiSize: "Taille ASCII",
 };
 
 // Libellé de l'entrée « réglages manuels » du sélecteur de presets.
@@ -186,5 +188,10 @@ export function randomParams(rng = Math.random) {
     zoom: round2(zoom),
     rotation: Math.trunc(between(0, 360)) % 360,
     symmetry: symmetryOptions[Math.trunc(between(0, symmetryOptions.length)) % symmetryOptions.length],
+    // Mode d'affichage : l'aléatoire ne tire pas le mode (le panneau conserve celui
+    // choisi par l'utilisateur) ; asciiSize est tiré dans 8..16 pour rester cohérent si
+    // l'on passe ensuite en mode ASCII.
+    renderMode: "dither",
+    asciiSize: 8 + (Math.trunc(between(0, 9)) % 9),
   });
 }
