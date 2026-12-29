@@ -5,10 +5,10 @@
 //   ⑦ passe finale (canvas) : t′ = t + bloom × bloomIntensity, dithering de Bayer sur
 //     l'index, palette, grain, encodage gamma
 // Redimensionnement DPR ≤ 2, boucle requestAnimationFrame, temps scène accumulé
-// (T += dt · speed), uniforms reliés aux 8 paramètres.
+// (T += dt · speed), uniforms reliés aux 11 paramètres.
 
 import { makeBayerMatrix } from "./bayer.js";
-import { clampParams, DEFAULT_PARAMS } from "./params.js";
+import { clampParams, DEFAULT_PARAMS, rotationRadians, symmetryIndex } from "./params.js";
 import { hexToRgb } from "./palette.js";
 import {
   VERTEX_SHADER,
@@ -33,6 +33,9 @@ const SCENE_UNIFORMS = [
   "uGradientDistortion",
   "uPalette",
   "uPaletteCount",
+  "uZoom",
+  "uRotation",
+  "uSymmetry",
 ];
 
 const BRIGHT_UNIFORMS = ["uScene", "uResolution", "uThreshold"];
@@ -279,6 +282,9 @@ export class Engine {
       if (u.uGradientDistortion) gl.uniform1f(u.uGradientDistortion, p.gradientDistortion);
       if (u.uPalette) gl.uniform3fv(u.uPalette, this._paletteBuf);
       if (u.uPaletteCount) gl.uniform1i(u.uPaletteCount, count);
+      if (u.uZoom) gl.uniform1f(u.uZoom, p.zoom);
+      if (u.uRotation) gl.uniform1f(u.uRotation, rotationRadians(p.rotation));
+      if (u.uSymmetry) gl.uniform1i(u.uSymmetry, symmetryIndex(p.symmetry));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 

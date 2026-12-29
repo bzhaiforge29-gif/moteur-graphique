@@ -47,7 +47,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-test("UI_LABELS : libellés français exacts pour les 8 paramètres", () => {
+test("UI_LABELS : libellés français exacts pour les 11 paramètres", () => {
   assert.deepEqual(UI_LABELS, {
     palette: "Couleurs de la palette",
     speed: "Vitesse du mouvement",
@@ -57,16 +57,20 @@ test("UI_LABELS : libellés français exacts pour les 8 paramètres", () => {
     ditherAmount: "Quantité de dithering",
     grainIntensity: "Intensité du grain",
     gradientDistortion: "Déformation des gradients",
+    zoom: "Zoom",
+    rotation: "Rotation",
+    symmetry: "Symétrie",
   });
   assert.deepEqual(Object.keys(UI_LABELS).sort(), Object.keys(PARAM_SCHEMA).sort());
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.ok(UI_LABELS[key].length > 0, key);
   }
+  assert.deepEqual(Object.keys(UI_LABELS).slice(-3), ["zoom", "rotation", "symmetry"], "ordre du panneau");
 });
 
-test("controlId et valueId : 8 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
+test("controlId et valueId : 11 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
   const ids = Object.keys(PARAM_SCHEMA).map(controlId);
-  assert.equal(new Set(ids).size, 8);
+  assert.equal(new Set(ids).size, 11);
   assert.deepEqual(ids, [
     "param-palette",
     "param-speed",
@@ -76,6 +80,9 @@ test("controlId et valueId : 8 ids de contrôle uniques, préfixés par le nom d
     "param-ditherAmount",
     "param-grainIntensity",
     "param-gradientDistortion",
+    "param-zoom",
+    "param-rotation",
+    "param-symmetry",
   ]);
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.match(controlId(key), /^param-[a-zA-Z]+$/);
@@ -94,6 +101,15 @@ test("formatValue : décimales alignées sur le pas du schéma", () => {
   assert.equal(formatValue("gradientDistortion", 2), "2.00");
   assert.equal(formatValue("speed", NaN), "1.00");
   assert.equal(formatValue("bayerSize", 8), "8");
+  // v2 : zoom (pas 0.05) demande 2 décimales, rotation (pas 1°) 0 décimale.
+  assert.equal(formatValue("zoom", 1), "1.00");
+  assert.equal(formatValue("zoom", 1.25), "1.25");
+  assert.equal(formatValue("zoom", 6), "6.00");
+  assert.equal(formatValue("zoom", NaN), "1.00");
+  assert.equal(formatValue("rotation", 17), "17");
+  assert.equal(formatValue("rotation", 360), "360");
+  assert.equal(formatValue("rotation", NaN), "17");
+  assert.equal(formatValue("symmetry", "miroir H"), "miroir H", "select texte rendu tel quel");
 });
 
 test("exportFilename : motif moteur-graphique-<horodatage>.png", () => {
@@ -116,10 +132,41 @@ test("localStorage : sauvegarde, relecture, valeurs invalides et absence de stoc
     ditherAmount: 0.35,
     grainIntensity: 0.9,
     gradientDistortion: 1.75,
+    zoom: 2.35,
+    rotation: 300,
+    symmetry: "quatre",
   };
   assert.equal(saveStoredParams(storage, custom), true);
   assert.equal(storage.getItem(STORAGE_KEY), JSON.stringify(clampParams(custom)));
   assert.deepEqual(loadStoredParams(storage), clampParams(custom));
+  assert.equal(loadStoredParams(storage).symmetry, "quatre");
+  assert.equal(loadStoredParams(storage).zoom, 2.35);
+
+  // Réglages v1 enregistrés (8 clés, sans zoom/rotation/symmetry) : complétés par les défauts,
+  // ce qui rend un état v2 valide sans perdre les réglages du visiteur.
+  const v1Saved = fakeStorage({
+    [STORAGE_KEY]: JSON.stringify({
+      palette: ["#000000", "#ffffff"],
+      speed: 3,
+      noiseScale: 4,
+      bloomIntensity: 0.4,
+      bayerSize: 4,
+      ditherAmount: 0.2,
+      grainIntensity: 0.1,
+      gradientDistortion: 1.2,
+    }),
+  });
+  const fromV1 = loadStoredParams(v1Saved);
+  assert.equal(fromV1.speed, 3);
+  assert.equal(fromV1.zoom, DEFAULT_PARAMS.zoom);
+  assert.equal(fromV1.rotation, DEFAULT_PARAMS.rotation);
+  assert.equal(fromV1.symmetry, DEFAULT_PARAMS.symmetry);
+
+  // Symétrie stockée corrompue → « aucune » (jamais de valeur hors options).
+  const badSym = fakeStorage({ [STORAGE_KEY]: JSON.stringify({ symmetry: "diagonale", zoom: 99 }) });
+  const fromBad = loadStoredParams(badSym);
+  assert.equal(fromBad.symmetry, "aucune");
+  assert.equal(fromBad.zoom, 6);
 
   // JSON cassé, valeur scalaire, hors bornes : jamais d'exception, retombe sur les défauts.
   for (const raw of ["{", "null", "42", '"texte"', "[]"]) {
@@ -164,10 +211,16 @@ test("randomParams : cohérent, dans les bornes, idempotent sur clampParams", ()
     assert.ok(p.palette.length >= 3 && p.palette.length <= 5, `seed ${seed} : ${p.palette.length} arrêts`);
     for (const hex of p.palette) assert.match(hex, HEX_RE, `seed ${seed} : ${hex}`);
     assert.ok(BAYER_SIZES.includes(p.bayerSize), `seed ${seed} : bayerSize`);
-    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion"]) {
+    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion", "zoom", "rotation"]) {
       const { min, max } = PARAM_SCHEMA[key];
       assert.ok(p[key] >= min && p[key] <= max, `seed ${seed}.${key} = ${p[key]}`);
     }
+    assert.ok(PARAM_SCHEMA.symmetry.options.includes(p.symmetry), `seed ${seed}.symmetry = ${p.symmetry}`);
+    assert.equal(p.rotation, Math.trunc(p.rotation), `seed ${seed} : rotation entière (pas 1°)`);
+    assert.ok(Math.abs(p.zoom / 0.05 - Math.round(p.zoom / 0.05)) < 1e-9, `seed ${seed} : zoom multiple de 0.05`);
+    // v2 : noiseScale suit le zoom (fréquence effective = noiseScale / zoom bornée).
+    assert.ok(p.noiseScale / p.zoom <= 7.001, `seed ${seed} : noiseScale/zoom ≤ 7`);
+    assert.ok(p.noiseScale / p.zoom >= 1.499, `seed ${seed} : noiseScale/zoom ≥ 1.5`);
     // Cohérence de la palette : rampe de clarté HSL strictement croissante, du sombre au clair.
     const lightness = p.palette.map((hex) => {
       const n = Number.parseInt(hex.slice(1), 16);
@@ -243,6 +296,20 @@ test("panneau : contrat DOM (index.html + panel.js + styles.css)", () => {
   assert.ok(panelSrc.includes("isTextEntry(event.target)"), "panel.js : saisie au clavier ignorée dans les champs");
   assert.ok(panelSrc.includes("engine.exportPNG()"), "panel.js : export via Engine.exportPNG");
   assert.ok(panelSrc.includes("exportFilename(new Date())"), "panel.js : nom de fichier horodaté");
+
+  // v2 : les 3 nouveaux contrôles sont générés depuis PARAM_SCHEMA (range → slider,
+  // select → options du schéma) et passent par le chemin générique onRangeInput/onSelectChange.
+  for (const key of ["zoom", "rotation", "symmetry"]) {
+    assert.ok(PARAM_SCHEMA[key], `schéma ${key}`);
+    assert.ok(panelSrc.includes("UI_LABELS[key]"), `panel.js : libellé ${key} via UI_LABELS`);
+  }
+  assert.ok(panelSrc.includes("schema.options"), "panel.js : options du select lues dans le schéma");
+  assert.ok(panelSrc.includes("onSelectChange(key, event.target.value)"), "panel.js : select générique câblé");
+  assert.ok(panelSrc.includes("function onSelectChange(key, raw)"), "panel.js : handler de select générique");
+  assert.match(panelSrc, /typeof schema\.default === "number" \? Number\(raw\) : raw/, "bayerSize numérique, symmetry texte");
+  assert.ok(!panelSrc.includes("BAYER_SIZES"), "panel.js : plus de liste Bayer codée en dur");
+  assert.equal(PARAM_SCHEMA.symmetry.options.length, 4, "4 options de symétrie offertes par le select");
+  assert.match(indexHtml, /<canvas id="scene"/, "index.html : canvas de scène présent");
 
   // Export : lecture directe du framebuffer (pas de toBlob sur le canvas WebGL).
   assert.ok(engineSrc.includes("async exportPNG()"), "engine.js : exportPNG");

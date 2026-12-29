@@ -4,9 +4,12 @@ import assert from "node:assert/strict";
 import {
   PARAM_SCHEMA,
   BAYER_SIZES,
+  SYMMETRY_OPTIONS,
   DEFAULT_PARAMS,
   PRESETS,
   clampParams,
+  rotationRadians,
+  symmetryIndex,
 } from "../src/params.js";
 
 const HEX_RE = /^#[0-9a-f]{6}$/;
@@ -17,9 +20,11 @@ const NUMERIC_KEYS = [
   "ditherAmount",
   "grainIntensity",
   "gradientDistortion",
+  "zoom",
+  "rotation",
 ];
 
-test("PARAM_SCHEMA déclare les 8 paramètres avec bornes et défauts attendus", () => {
+test("PARAM_SCHEMA déclare les 11 paramètres avec bornes et défauts attendus", () => {
   assert.deepEqual(Object.keys(PARAM_SCHEMA).sort(), [
     "bayerSize",
     "bloomIntensity",
@@ -28,7 +33,10 @@ test("PARAM_SCHEMA déclare les 8 paramètres avec bornes et défauts attendus",
     "grainIntensity",
     "noiseScale",
     "palette",
+    "rotation",
     "speed",
+    "symmetry",
+    "zoom",
   ]);
   const expected = {
     speed: [0, 4, 1],
@@ -37,6 +45,8 @@ test("PARAM_SCHEMA déclare les 8 paramètres avec bornes et défauts attendus",
     ditherAmount: [0, 1, 0.7],
     grainIntensity: [0, 1, 0.25],
     gradientDistortion: [0, 2, 0.5],
+    zoom: [0.5, 6, 1],
+    rotation: [0, 360, 17],
   };
   for (const [key, [min, max, def]] of Object.entries(expected)) {
     assert.equal(PARAM_SCHEMA[key].min, min, `${key}.min`);
@@ -44,18 +54,30 @@ test("PARAM_SCHEMA déclare les 8 paramètres avec bornes et défauts attendus",
     assert.equal(PARAM_SCHEMA[key].default, def, `${key}.default`);
     assert.ok(PARAM_SCHEMA[key].step > 0, `${key}.step`);
   }
+  assert.equal(PARAM_SCHEMA.zoom.step, 0.05);
+  assert.equal(PARAM_SCHEMA.rotation.step, 1);
   assert.deepEqual(BAYER_SIZES, [2, 4, 8, 16]);
   assert.deepEqual(PARAM_SCHEMA.bayerSize.options, BAYER_SIZES);
   assert.equal(PARAM_SCHEMA.bayerSize.default, 8);
   assert.equal(PARAM_SCHEMA.palette.min, 2);
   assert.equal(PARAM_SCHEMA.palette.max, 6);
+
+  // v2 : select texte de symétrie, ordre figé par la spec (SPEC-V2.md §2).
+  assert.equal(PARAM_SCHEMA.symmetry.type, "select");
+  assert.deepEqual(SYMMETRY_OPTIONS, ["aucune", "miroir H", "miroir V", "quatre"]);
+  assert.deepEqual(PARAM_SCHEMA.symmetry.options, SYMMETRY_OPTIONS);
+  assert.equal(PARAM_SCHEMA.symmetry.default, "aucune");
+  // Ordre d'affichage : les 3 clés v2 viennent en fin de schéma.
+  assert.deepEqual(Object.keys(PARAM_SCHEMA).slice(-3), ["zoom", "rotation", "symmetry"]);
 });
 
-test("DEFAULT_PARAMS : 8 clés, palette 4 hex, bayerSize 8", () => {
+test("DEFAULT_PARAMS : 11 clés, palette 4 hex, bayerSize 8", () => {
   assert.deepEqual(Object.keys(DEFAULT_PARAMS).sort(), Object.keys(PARAM_SCHEMA).sort());
+  assert.equal(Object.keys(DEFAULT_PARAMS).length, 11);
   assert.equal(DEFAULT_PARAMS.palette.length, 4);
   for (const hex of DEFAULT_PARAMS.palette) assert.match(hex, HEX_RE);
   assert.equal(DEFAULT_PARAMS.bayerSize, 8);
+  assert.equal(DEFAULT_PARAMS.symmetry, "aucune");
   for (const key of NUMERIC_KEYS) assert.equal(DEFAULT_PARAMS[key], PARAM_SCHEMA[key].default);
   assert.deepEqual(clampParams(DEFAULT_PARAMS), DEFAULT_PARAMS);
 });
@@ -69,13 +91,30 @@ test("PRESETS : 5 entrées complètes et déjà dans les bornes", () => {
     assert.ok(preset.palette.length >= 2 && preset.palette.length <= 6, `${name} palette`);
     for (const hex of preset.palette) assert.match(hex, HEX_RE, `${name} ${hex}`);
     assert.ok(BAYER_SIZES.includes(preset.bayerSize), `${name} bayerSize`);
+    assert.ok(SYMMETRY_OPTIONS.includes(preset.symmetry), `${name} symmetry`);
     for (const key of NUMERIC_KEYS) {
       const { min, max } = PARAM_SCHEMA[key];
       assert.ok(preset[key] >= min && preset[key] <= max, `${name}.${key}`);
     }
     assert.deepEqual(clampParams(preset), preset, `${name} idempotent`);
   }
+  // Valeurs v2 des presets intégrés (SPEC-V2.md §6).
+  const v2 = {
+    "Terminal 1-bit": [1.2, 0, "aucune"],
+    Braise: [1.15, 30, "aucune"],
+    "Nuit froide": [1.3, 100, "miroir H"],
+    Papier: [1, 17, "quatre"],
+    Aurore: [0.9, 200, "miroir V"],
+  };
+  for (const [name, [zoom, rotation, symmetry]] of Object.entries(v2)) {
+    assert.equal(PRESETS[name].zoom, zoom, `${name}.zoom`);
+    assert.equal(PRESETS[name].rotation, rotation, `${name}.rotation`);
+    assert.equal(PRESETS[name].symmetry, symmetry, `${name}.symmetry`);
+  }
+  // Les 5 valeurs de symétrie autres que « aucune » sont bien représentées par les presets.
+  assert.ok(new Set(names.map((n) => PRESETS[n].symmetry)).size >= 4, "presets variés en symétrie");
 });
+
 
 test("clampParams borne les numériques", () => {
   const low = clampParams({
@@ -85,6 +124,8 @@ test("clampParams borne les numériques", () => {
     ditherAmount: -0.5,
     grainIntensity: -2,
     gradientDistortion: -1,
+    zoom: 0.01,
+    rotation: -90,
   });
   assert.equal(low.speed, 0);
   assert.equal(low.noiseScale, 0.5);
@@ -92,6 +133,8 @@ test("clampParams borne les numériques", () => {
   assert.equal(low.ditherAmount, 0);
   assert.equal(low.grainIntensity, 0);
   assert.equal(low.gradientDistortion, 0);
+  assert.equal(low.zoom, 0.5);
+  assert.equal(low.rotation, 0);
 
   const high = clampParams({
     speed: 99,
@@ -100,6 +143,8 @@ test("clampParams borne les numériques", () => {
     ditherAmount: 2,
     grainIntensity: 3,
     gradientDistortion: 9,
+    zoom: 12,
+    rotation: 400,
   });
   assert.equal(high.speed, 4);
   assert.equal(high.noiseScale, 12);
@@ -107,24 +152,91 @@ test("clampParams borne les numériques", () => {
   assert.equal(high.ditherAmount, 1);
   assert.equal(high.grainIntensity, 1);
   assert.equal(high.gradientDistortion, 2);
+  assert.equal(high.zoom, 6);
+  assert.equal(high.rotation, 360);
 
-  const mid = clampParams({ speed: 2.5, noiseScale: 7.3, bloomIntensity: 1.1, ditherAmount: 0.33, grainIntensity: 0.9, gradientDistortion: 1.75 });
+  const mid = clampParams({
+    speed: 2.5,
+    noiseScale: 7.3,
+    bloomIntensity: 1.1,
+    ditherAmount: 0.33,
+    grainIntensity: 0.9,
+    gradientDistortion: 1.75,
+    zoom: 2.35,
+    rotation: 200,
+  });
   assert.equal(mid.speed, 2.5);
   assert.equal(mid.noiseScale, 7.3);
   assert.equal(mid.bloomIntensity, 1.1);
   assert.equal(mid.ditherAmount, 0.33);
   assert.equal(mid.grainIntensity, 0.9);
   assert.equal(mid.gradientDistortion, 1.75);
+  assert.equal(mid.zoom, 2.35);
+  assert.equal(mid.rotation, 200);
+});
+
+test("clampParams valide le select texte symmetry : hors options → « aucune »", () => {
+  for (const ok of SYMMETRY_OPTIONS) {
+    assert.equal(clampParams({ symmetry: ok }).symmetry, ok, `valeur autorisée ${ok}`);
+  }
+  for (const raw of ["MIROIR H", "miroir  H", "miroir", "", "aucune ", 1, 0, 3, true, null, undefined, NaN, ["quatre"], { v: "quatre" }]) {
+    assert.equal(clampParams({ symmetry: raw }).symmetry, "aucune", `valeur refusée ${JSON.stringify(raw)}`);
+  }
+  // Jamais de NaN ni de valeur hors options, même sur une entrée hostile.
+  for (const raw of [undefined, null, "x", 42, -1, [], {}]) {
+    assert.ok(SYMMETRY_OPTIONS.includes(clampParams({ symmetry: raw }).symmetry), `symmetry ${raw}`);
+  }
+  // Un état v1 (8 clés) donne un état v2 valide : les 3 clés manquantes prennent leur défaut.
+  const v1State = clampParams({
+    palette: ["#000000", "#ffffff"],
+    speed: 2,
+    noiseScale: 4,
+    bloomIntensity: 0.5,
+    bayerSize: 4,
+    ditherAmount: 0.5,
+    grainIntensity: 0.5,
+    gradientDistortion: 1,
+  });
+  assert.equal(v1State.zoom, 1);
+  assert.equal(v1State.rotation, 17);
+  assert.equal(v1State.symmetry, "aucune");
+});
+
+test("rotationRadians et symmetryIndex : degrés → radians, nom → code uniforme", () => {
+  assert.ok(Math.abs(rotationRadians(17) - 0.29671) < 1e-5, `17° = ${rotationRadians(17)} rad`);
+  assert.ok(Math.abs(rotationRadians(17) - 0.3) < 0.0035, "défaut 17° ≈ 0.3 rad de la v1");
+  assert.equal(rotationRadians(0), 0);
+  assert.ok(Math.abs(rotationRadians(180) - Math.PI) < 1e-12);
+  assert.ok(Math.abs(rotationRadians(360) - 2 * Math.PI) < 1e-12, "360° ≡ 0° par périodicité");
+  assert.ok(Math.abs(rotationRadians(NaN) - rotationRadians(17)) < 1e-12, "NaN → défaut");
+  assert.equal(symmetryIndex("aucune"), 0);
+  assert.equal(symmetryIndex("miroir H"), 1);
+  assert.equal(symmetryIndex("miroir V"), 2);
+  assert.equal(symmetryIndex("quatre"), 3);
+  assert.equal(symmetryIndex("inconnu"), 0);
+  assert.equal(symmetryIndex(undefined), 0);
+  assert.equal(symmetryIndex(3), 0, "un code numérique n'est pas un nom");
 });
 
 test("clampParams remplace les numériques invalides par le défaut", () => {
-  const out = clampParams({ speed: NaN, noiseScale: "abc", bloomIntensity: null, ditherAmount: undefined, grainIntensity: "0.4", gradientDistortion: Infinity });
+  const out = clampParams({
+    speed: NaN,
+    noiseScale: "abc",
+    bloomIntensity: null,
+    ditherAmount: undefined,
+    grainIntensity: "0.4",
+    gradientDistortion: Infinity,
+    zoom: NaN,
+    rotation: "abc",
+  });
   assert.equal(out.speed, 1);
   assert.equal(out.noiseScale, 3);
   assert.equal(out.bloomIntensity, 0.6);
   assert.equal(out.ditherAmount, 0.7);
   assert.equal(out.grainIntensity, 0.4);
   assert.equal(out.gradientDistortion, 0.5);
+  assert.equal(out.zoom, 1);
+  assert.equal(out.rotation, 17);
 });
 
 test("clampParams encadre bayerSize dans BAYER_SIZES", () => {

@@ -11,7 +11,7 @@ Petit moteur génératif WebGL2 : champ de gradient animé et bruit fBm, palette
 
 ## Paramètres
 
-Les 8 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute valeur absente, non numérique ou hors bornes est ramenée dans la plage ou remplacée par le défaut.
+Les 11 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute valeur absente, non numérique ou hors bornes est ramenée dans la plage ou remplacée par le défaut ; un select texte hors options (ex. `symmetry`) retombe sur son défaut.
 
 | Paramètre | Rôle | Plage | Défaut |
 |---|---|---|---|
@@ -23,24 +23,27 @@ Les 8 paramètres sont normalisés par `clampParams` (`src/params.js`) : toute v
 | `ditherAmount` | Amplitude du seuil de Bayer sur l'index de palette (0 = postérisation franche, 1 = trame pleine) | 0 – 1 (pas 0,01) | `0.70` |
 | `grainIntensity` | Amplitude du grain, 24 Hz, pondéré par la luminance (plancher 0,35) | 0 – 1 (pas 0,01) | `0.25` |
 | `gradientDistortion` | Amplitude de la déformation du domaine par fBm (`p' = p + gd · 0,6 · (fbm − ½)`) | 0 – 2 (pas 0,01) | `0.50` |
+| `zoom` | Zoom du motif (`p /= zoom`, zoom > 1 grossit ; appliqué avant déformation, gradient et fBm) | 0,5 – 6 (pas 0,05) | `1.00` |
+| `rotation` | Offset d'angle du gradient système en degrés (converti en radians pour `uRotation` ; n'agit que sur les bandes, pas sur le fBm) | 0 – 360 (pas 1°) | `17` |
+| `symmetry` | Repliement des coordonnées avant le champ : `aucune`, `miroir H` (gauche↔droite, repli sur x), `miroir V` (haut↔bas, repli sur y), `quatre` (les deux) | 4 valeurs | `aucune` |
 
 ## Presets
 
-Le sélecteur « Preset » applique d'un coup les 8 paramètres. Toute retouche manuelle remet le sélecteur sur « Personnalisé ».
+Le sélecteur « Preset » applique d'un coup les 11 paramètres. Toute retouche manuelle remet le sélecteur sur « Personnalisé ».
 
-| Preset | Palette | `speed` | `noiseScale` | `bloomIntensity` | `bayerSize` | `ditherAmount` | `grainIntensity` | `gradientDistortion` |
-|---|---|---|---|---|---|---|---|---|
-| Terminal 1-bit | `#060a06` `#57ff8a` | 0,8 | 5,0 | 0,9 | 4 | 1,0 | 0,3 | 0,4 |
-| Braise | `#14060a` `#7a1f0a` `#ff7a1a` `#ffe6a0` | 1,2 | 2,5 | 0,8 | 8 | 0,75 | 0,35 | 1,1 |
-| Nuit froide | `#05070f` `#12203f` `#2f5d8a` `#7fb2c9` `#dfeef2` | 0,6 | 6,0 | 0,5 | 16 | 0,65 | 0,2 | 0,8 |
-| Papier | `#3a3428` `#b8a98a` `#f2ead8` | 0,5 | 1,8 | 0,15 | 8 | 0,9 | 0,45 | 0,2 |
-| Aurore | `#0b0620` `#2a1a5e` `#7b2b6b` `#e0525e` `#ffb86b` `#f4f4c0` | 1,0 | 3,2 | 0,7 | 8 | 0,8 | 0,22 | 1,4 |
+| Preset | Palette | `speed` | `noiseScale` | `bloomIntensity` | `bayerSize` | `ditherAmount` | `grainIntensity` | `gradientDistortion` | `zoom` | `rotation` | `symmetry` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Terminal 1-bit | `#060a06` `#57ff8a` | 0,8 | 5,0 | 0,9 | 4 | 1,0 | 0,3 | 0,4 | 1,2 | 0 | `aucune` |
+| Braise | `#14060a` `#7a1f0a` `#ff7a1a` `#ffe6a0` | 1,2 | 2,5 | 0,8 | 8 | 0,75 | 0,35 | 1,1 | 1,15 | 30 | `aucune` |
+| Nuit froide | `#05070f` `#12203f` `#2f5d8a` `#7fb2c9` `#dfeef2` | 0,6 | 6,0 | 0,5 | 16 | 0,65 | 0,2 | 0,8 | 1,3 | 100 | `miroir H` |
+| Papier | `#3a3428` `#b8a98a` `#f2ead8` | 0,5 | 1,8 | 0,15 | 8 | 0,9 | 0,45 | 0,2 | 1 | 17 | `quatre` |
+| Aurore | `#0b0620` `#2a1a5e` `#7b2b6b` `#e0525e` `#ffb86b` `#f4f4c0` | 1,0 | 3,2 | 0,7 | 8 | 0,8 | 0,22 | 1,4 | 0,9 | 200 | `miroir V` |
 
 ## Interface
 
 Panneau latéral masquable (drawer en bas sous 720 px), construit depuis `PARAM_SCHEMA`.
 
-- **Contrôles** : sélecteur de preset, palette éditable (2 à 6 couleurs : color input, code hexadécimal, ajout/retrait), 6 curseurs avec valeur affichée, select de taille de Bayer.
+- **Contrôles** : sélecteur de preset, palette éditable (2 à 6 couleurs : color input, code hexadécimal, ajout/retrait), 8 curseurs avec valeur affichée, 2 selects (taille de Bayer, symétrie).
 - **Boutons** : Pause/Lecture, Aléatoire (palette à clarté croissante + paramètres dans des plages lisibles), Réinitialiser (`DEFAULT_PARAMS`), Exporter PNG (scène seule, sans l'interface, lu dans le framebuffer puis encodé en PNG), Masquer/Afficher le panneau.
 - **Persistance** : les derniers réglages sont enregistrés en `localStorage` (clé `moteur-graphique:params:v1`) et relus au chargement ; une sauvegarde absente ou invalide retombe sur `DEFAULT_PARAMS`.
 - **Nom d'export** : `moteur-graphique-AAAAMMJJ-HHmmss.png` (horodatage local).

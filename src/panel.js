@@ -1,8 +1,8 @@
-// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (8 contrôles + presets),
+// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (11 contrôles + presets),
 // câble pause/aléatoire/réinitialisation/export PNG, les raccourcis clavier et la
 // sauvegarde des derniers réglages en localStorage. Aucune dépendance externe.
 
-import { BAYER_SIZES, DEFAULT_PARAMS, PARAM_SCHEMA, PRESETS, clampParams } from "./params.js";
+import { DEFAULT_PARAMS, PARAM_SCHEMA, PRESETS, clampParams } from "./params.js";
 import {
   PALETTE_ADD_COLOR,
   PRESET_CUSTOM_LABEL,
@@ -189,12 +189,15 @@ export function initPanel(engine, options = {}) {
   }
 
   function buildSelectField(key) {
+    const schema = PARAM_SCHEMA[key];
     const id = controlId(key);
     const select = h("select", {
       id,
-      on: { change: (event) => onBayerChange(event.target.value) },
+      on: { change: (event) => onSelectChange(key, event.target.value) },
     });
-    for (const size of BAYER_SIZES) select.append(h("option", { value: String(size), text: String(size) }));
+    for (const option of schema.options) {
+      select.append(h("option", { value: String(option), text: String(option) }));
+    }
     select.value = String(params[key]);
     fields.set(key, { input: select });
     return h("div", { class: "field" }, [h("label", { for: id, text: UI_LABELS[key] }), select]);
@@ -284,11 +287,14 @@ export function initPanel(engine, options = {}) {
     persist();
   }
 
-  function onBayerChange(raw) {
-    params = clampParams({ ...params, bayerSize: Number(raw) });
-    engine.setParams({ bayerSize: params.bayerSize });
-    const entry = fields.get("bayerSize");
-    if (entry) entry.input.value = String(params.bayerSize);
+  // Select générique : bayerSize (numérique) et symmetry (texte) passent le même chemin.
+  function onSelectChange(key, raw) {
+    const schema = PARAM_SCHEMA[key];
+    const value = typeof schema.default === "number" ? Number(raw) : raw;
+    params = clampParams({ ...params, [key]: value });
+    engine.setParams({ [key]: params[key] });
+    const entry = fields.get(key);
+    if (entry) entry.input.value = String(params[key]);
     setPresetCustom();
     persist();
   }

@@ -14,6 +14,9 @@ export const UI_LABELS = {
   ditherAmount: "Quantité de dithering",
   grainIntensity: "Intensité du grain",
   gradientDistortion: "Déformation des gradients",
+  zoom: "Zoom",
+  rotation: "Rotation",
+  symmetry: "Symétrie",
 };
 
 // Libellé de l'entrée « réglages manuels » du sélecteur de presets.
@@ -36,12 +39,16 @@ export function valueId(key) {
   return `value-${key}`;
 }
 
-// Valeur affichée avec le nombre de décimales du pas (0.01 → 2, 0.1 → 1, 1 → 0).
+// Valeur affichée avec le nombre de décimales juste nécessaire pour représenter le pas
+// (1 → 0, 0.1 → 1, 0.01 et 0.05 → 2 : un pas de 0.05 a besoin de 2 décimales).
 export function formatValue(key, value) {
   const schema = PARAM_SCHEMA[key];
   const n = Number(value);
   if (!schema || schema.type !== "range") return String(value);
-  const decimals = schema.step >= 1 ? 0 : Math.min(3, Math.max(0, Math.round(-Math.log10(schema.step))));
+  let decimals = 0;
+  while (decimals < 3 && Math.abs(schema.step * 10 ** decimals - Math.round(schema.step * 10 ** decimals)) > 1e-9) {
+    decimals++;
+  }
   return (Number.isFinite(n) ? n : schema.default).toFixed(decimals);
 }
 
@@ -138,10 +145,14 @@ function clamp01(v) {
 // Paramètres cohérents : palette construite sur une teinte de base avec rampe de clarté
 // monotone (3 à 5 arrêts, du plus sombre au plus clair), le reste dans des plages
 // restreintes autour des défauts pour rester lisible à l'image.
+// v2 : `zoom` vise 0.7–2.4 et `noiseScale` est tiré proportionnellement au zoom — la
+// fréquence de bruit effective vaut noiseScale / zoom, donc la fréquence reste dans la
+// même plage à zoom élevé (SPEC-V2.md §1, interaction noiseScale/zoom).
 export function randomParams(rng = Math.random) {
   const rand = typeof rng === "function" ? rng : Math.random;
   const between = (min, max) => min + (max - min) * rand();
   const round2 = (v) => Math.round(v * 100) / 100;
+  const roundStep = (v, step) => Math.round(v / step) * step;
 
   const baseHue = between(0, 360);
   const scheme = Math.trunc(between(0, 3)) % 3; // 0 = analogue, 1 = complémentaire, 2 = triadique
@@ -160,14 +171,20 @@ export function randomParams(rng = Math.random) {
     palette.push(hslToHex(hue, saturation - 0.15 * f, light));
   }
 
+  const zoom = roundStep(between(0.7, 2.4), 0.05);
+  const symmetryOptions = PARAM_SCHEMA.symmetry.options;
+
   return clampParams({
     palette,
     speed: round2(between(0.4, 1.8)),
-    noiseScale: round2(between(1.5, 7)),
+    noiseScale: round2(Math.min(12, between(1.5, 7) * zoom)),
     bloomIntensity: round2(between(0.3, 1.1)),
     bayerSize: BAYER_SIZES[Math.trunc(between(0, BAYER_SIZES.length)) % BAYER_SIZES.length],
     ditherAmount: round2(between(0.5, 1)),
     grainIntensity: round2(between(0.15, 0.45)),
     gradientDistortion: round2(between(0.2, 1.6)),
+    zoom: round2(zoom),
+    rotation: Math.trunc(between(0, 360)) % 360,
+    symmetry: symmetryOptions[Math.trunc(between(0, symmetryOptions.length)) % symmetryOptions.length],
   });
 }

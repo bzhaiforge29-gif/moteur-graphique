@@ -1,7 +1,15 @@
 // Modèle de paramètres du moteur : bornes, valeurs par défaut, presets, normalisation.
-// Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, DEFAULT_PARAMS, PRESETS, clampParams(p).
+// Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, DEFAULT_PARAMS,
+// PRESETS, clampParams(p), rotationRadians(deg), symmetryIndex(name).
 
 export const BAYER_SIZES = [2, 4, 8, 16];
+
+// Convention v2 (SPEC-V2.md §2) : « miroir H » = gauche↔droite (repli sur x),
+// « miroir V » = haut↔bas (repli sur y). Ne pas inverser.
+export const SYMMETRY_OPTIONS = ["aucune", "miroir H", "miroir V", "quatre"];
+
+// Code entier transmis à l'uniform uSymmetry (0..3, ordre de SYMMETRY_OPTIONS).
+const SYMMETRY_CODES = { aucune: 0, "miroir H": 1, "miroir V": 2, quatre: 3 };
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -32,6 +40,15 @@ export const PARAM_SCHEMA = {
   ditherAmount: { type: "range", label: "Dithering", min: 0, max: 1, step: 0.01, default: 0.7 },
   grainIntensity: { type: "range", label: "Grain", min: 0, max: 1, step: 0.01, default: 0.25 },
   gradientDistortion: { type: "range", label: "Déformation", min: 0, max: 2, step: 0.01, default: 0.5 },
+  // ——— v2 : réglages du champ (SPEC-V2.md §0–§2) ———
+  zoom: { type: "range", label: "Zoom", min: 0.5, max: 6, step: 0.05, default: 1 },
+  rotation: { type: "range", label: "Rotation", min: 0, max: 360, step: 1, default: 17 },
+  symmetry: {
+    type: "select",
+    label: "Symétrie",
+    options: SYMMETRY_OPTIONS,
+    default: "aucune",
+  },
 };
 
 export const DEFAULT_PARAMS = {
@@ -43,6 +60,9 @@ export const DEFAULT_PARAMS = {
   ditherAmount: 0.7,
   grainIntensity: 0.25,
   gradientDistortion: 0.5,
+  zoom: 1.0,
+  rotation: 17,
+  symmetry: "aucune",
 };
 
 // 5 presets repris de la spec (ALGORITHMES.md §8).
@@ -56,6 +76,9 @@ export const PRESETS = {
     ditherAmount: 1.0,
     grainIntensity: 0.3,
     gradientDistortion: 0.4,
+    zoom: 1.2,
+    rotation: 0,
+    symmetry: "aucune",
   },
   Braise: {
     palette: ["#14060a", "#7a1f0a", "#ff7a1a", "#ffe6a0"],
@@ -66,6 +89,9 @@ export const PRESETS = {
     ditherAmount: 0.75,
     grainIntensity: 0.35,
     gradientDistortion: 1.1,
+    zoom: 1.15,
+    rotation: 30,
+    symmetry: "aucune",
   },
   "Nuit froide": {
     palette: ["#05070f", "#12203f", "#2f5d8a", "#7fb2c9", "#dfeef2"],
@@ -76,6 +102,9 @@ export const PRESETS = {
     ditherAmount: 0.65,
     grainIntensity: 0.2,
     gradientDistortion: 0.8,
+    zoom: 1.3,
+    rotation: 100,
+    symmetry: "miroir H",
   },
   Papier: {
     palette: ["#3a3428", "#b8a98a", "#f2ead8"],
@@ -86,6 +115,9 @@ export const PRESETS = {
     ditherAmount: 0.9,
     grainIntensity: 0.45,
     gradientDistortion: 0.2,
+    zoom: 1,
+    rotation: 17,
+    symmetry: "quatre",
   },
   Aurore: {
     palette: ["#0b0620", "#2a1a5e", "#7b2b6b", "#e0525e", "#ffb86b", "#f4f4c0"],
@@ -96,6 +128,9 @@ export const PRESETS = {
     ditherAmount: 0.8,
     grainIntensity: 0.22,
     gradientDistortion: 1.4,
+    zoom: 0.9,
+    rotation: 200,
+    symmetry: "miroir V",
   },
 };
 
@@ -131,7 +166,26 @@ function clampPalette(value, fallback = DEFAULT_PALETTE) {
   return out;
 }
 
-// Retourne un objet complet à 8 clés, sans muter l'entrée.
+// Select texte : valeur hors options (ou non textuelle) → défaut du schéma.
+function clampEnum(value, options, fallback) {
+  return typeof value === "string" && options.includes(value) ? value : fallback;
+}
+
+// Degrés (params) → radians (uniform uRotation) : rotationRadians(17) ≈ 0.29671.
+export function rotationRadians(degrees = DEFAULT_PARAMS.rotation) {
+  const n = typeof degrees === "number" ? degrees : Number.parseFloat(degrees);
+  if (!Number.isFinite(n)) return (DEFAULT_PARAMS.rotation * Math.PI) / 180;
+  return (n * Math.PI) / 180;
+}
+
+// Nom de symétrie → code entier de l'uniform uSymmetry (0 aucune, 1 miroir H,
+// 2 miroir V, 3 quatre) ; toute valeur inconnue vaut 0.
+export function symmetryIndex(name) {
+  const code = SYMMETRY_CODES[name];
+  return typeof code === "number" ? code : SYMMETRY_CODES.aucune;
+}
+
+// Retourne un objet complet à 11 clés, sans muter l'entrée.
 export function clampParams(p = {}) {
   const src = p && typeof p === "object" ? p : {};
   const out = {};
@@ -139,6 +193,8 @@ export function clampParams(p = {}) {
     const raw = src[key];
     if (schema.type === "palette") {
       out[key] = clampPalette(raw);
+    } else if (schema.type === "select" && typeof schema.default === "string") {
+      out[key] = clampEnum(raw, schema.options, schema.default);
     } else if (key === "bayerSize") {
       out[key] = snapBayerSize(raw, schema.default);
     } else {

@@ -31,6 +31,9 @@ uniform float uNoiseScale;
 uniform float uGradientDistortion;
 uniform vec3  uPalette[6];
 uniform int   uPaletteCount;
+uniform float uZoom;               // 0.5..6 : p /= zoom (zoom > 1 grossit le motif)
+uniform float uRotation;           // RADIANS : offset d'angle du gradient
+uniform int   uSymmetry;           // 0 aucune, 1 miroir H (x), 2 miroir V (y), 3 quatre
 
 out vec4 fragColor;                // rgb = couleur continue, a = t ∈ [0,1]
 
@@ -71,16 +74,25 @@ vec3 paletteRamp(float t) {
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
   float aspect = uResolution.x / max(uResolution.y, 1.0);
-  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
   float T = uTime;
+
+  // §1 v2 : zoom avant tout (p /= zoom → zoom > 1 grossit le motif), puis repliement
+  // de symétrie avec recentrage sur une demi-étendue (sans le − 0.25·étendue, la
+  // moyenne de t tombe de 0.515 à 0.367 : image laiteuse). Convention : « miroir H »
+  // replie sur x (gauche↔droite), « miroir V » sur y (haut↔bas).
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) / uZoom;
+  if (uSymmetry == 1 || uSymmetry == 3) p.x = abs(p.x) - 0.25 * aspect / uZoom;
+  if (uSymmetry == 2 || uSymmetry == 3) p.y = abs(p.y) - 0.25 / uZoom;
 
   // §2 déformation du domaine : p' = p + gd · 0.6 · (fbm − ½)
   vec2 w = vec2(fbm(p * 2.0 + vec2(0.0, 0.12 * T), 4),
                 fbm(p * 2.0 + vec2(5.2, 1.3) + vec2(0.12 * T, 0.0), 4));
   vec2 p2 = p + uGradientDistortion * 0.6 * (w - 0.5);
 
-  // §1 champ : gradient animé + fBm (le bruit dérive vers le haut)
-  float ang = 0.6 * T + 0.3;
+  // §1 champ : gradient animé + fBm (le bruit dérive vers le haut).
+  // v2 : l'angle du gradient reçoit l'offset uRotation (radians) ; v1 valait 0.3 rad
+  // en dur, soit 17° (défaut = 0.29671 rad → continuité avec v1 à 1 % près).
+  float ang = 0.6 * T + uRotation;
   vec2 d = vec2(cos(ang), sin(ang));
   float g = 1.2 * dot(p2, d) + 0.30 * sin(0.7 * T);
   float g01 = clamp(0.5 + 0.5 * g, 0.0, 1.0);

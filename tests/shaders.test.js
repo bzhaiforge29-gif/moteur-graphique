@@ -85,12 +85,67 @@ test("la passe finale porte palette, Bayer, bloom, grain et gamma", () => {
   assert.ok(/pow\s*\(/.test(FRAGMENT_SHADER), "gamma : pow()");
 });
 
-test("la passe scène porte le bruit et la déformation du domaine", () => {
+test("la passe scène porte le bruit, la déformation du domaine, le zoom, la rotation et la symétrie", () => {
   const declared = declaredUniforms(SCENE_SHADER);
-  for (const name of ["uResolution", "uTime", "uNoiseScale", "uGradientDistortion", "uPalette", "uPaletteCount"]) {
+  for (const name of [
+    "uResolution",
+    "uTime",
+    "uNoiseScale",
+    "uGradientDistortion",
+    "uPalette",
+    "uPaletteCount",
+    "uZoom",
+    "uRotation",
+    "uSymmetry",
+  ]) {
     assert.ok(declared.includes(name), `uniform ${name} déclaré`);
   }
+  assert.match(SCENE_SHADER, /uniform\s+float\s+uZoom\s*;/, "uZoom : float");
+  assert.match(SCENE_SHADER, /uniform\s+float\s+uRotation\s*;/, "uRotation : float (radians)");
+  assert.match(SCENE_SHADER, /uniform\s+int\s+uSymmetry\s*;/, "uSymmetry : int (0..3)");
   assert.ok(SCENE_SHADER.includes("fragColor = vec4("), "la scène écrit couleur + t");
+
+  // Ordre imposé par SPEC-V2.md §1 : zoom → repli de symétrie → déformation → gradient/fBm.
+  const src = SCENE_SHADER;
+  const iZoom = src.indexOf("(uv - 0.5) * vec2(aspect, 1.0) / uZoom");
+  const iSymH = src.indexOf("abs(p.x) - 0.25 * aspect / uZoom");
+  const iSymV = src.indexOf("abs(p.y) - 0.25 / uZoom");
+  const iWarp = src.indexOf("uGradientDistortion * 0.6 * (w - 0.5)");
+  const iAng = src.indexOf("float ang = 0.6 * T + uRotation;");
+  const iFbm = src.indexOf("fbm(p2 * uNoiseScale");
+  assert.ok(iZoom > 0, "p = (uv - 0.5) · vec2(aspect, 1) / uZoom");
+  assert.ok(iSymH > iZoom, "miroir H après le zoom : p.x = abs(p.x) - 0.25 * aspect / uZoom");
+  assert.ok(iSymV > iZoom, "miroir V après le zoom : p.y = abs(p.y) - 0.25 / uZoom");
+  assert.ok(iWarp > iZoom && iWarp > iSymH && iWarp > iSymV, "déformation après zoom et repli");
+  assert.ok(iAng > 0, "l'angle du gradient reçoit uRotation");
+  assert.ok(iFbm > iWarp, "le fBm garde p2 (après déformation), donc après zoom");
+  assert.ok(!/0\.6 \* T \+ 0\.3\b/.test(src), "l'offset 0.3 rad en dur de la v1 est remplacé");
+  assert.ok(src.includes("uSymmetry == 1 || uSymmetry == 3"), "miroir H : repli sur x (1 et 3)");
+  assert.ok(src.includes("uSymmetry == 2 || uSymmetry == 3"), "miroir V : repli sur y (2 et 3)");
+  assert.ok(!/mat2\s*\(/.test(src), "pas de rotation du champ par matrice (seules les bandes tournent)");
+});
+
+test("engine.js téléverse uZoom, uRotation (radians) et uSymmetry (code) dans la passe scène", () => {
+  const scene = uniformList("SCENE_UNIFORMS");
+  for (const name of ["uZoom", "uRotation", "uSymmetry"]) {
+    assert.ok(scene.includes(name), `SCENE_UNIFORMS contient ${name}`);
+  }
+  assert.match(engineSrc, /gl\.uniform1f\(u\.uZoom,\s*p\.zoom\)/, "uZoom ← p.zoom");
+  assert.match(
+    engineSrc,
+    /gl\.uniform1f\(u\.uRotation,\s*rotationRadians\(p\.rotation\)\)/,
+    "uRotation ← rotationRadians(p.rotation) : degrés → radians",
+  );
+  assert.match(
+    engineSrc,
+    /gl\.uniform1i\(u\.uSymmetry,\s*symmetryIndex\(p\.symmetry\)\)/,
+    "uSymmetry ← symmetryIndex(p.symmetry)",
+  );
+  // Les trois téléversements sont dans le bloc de la passe scène (avant le bright-pass).
+  const sceneBlock = engineSrc.slice(engineSrc.indexOf("Passe scène"), engineSrc.indexOf("Bright-pass"));
+  for (const name of ["u.uZoom", "u.uRotation", "u.uSymmetry"]) {
+    assert.ok(sceneBlock.includes(name), `${name} téléversé dans la passe scène`);
+  }
 });
 
 test("le bloom est en 6 passes : bright-pass, flou H/V séparable en 2 itérations, seuil 0.6", () => {
@@ -111,7 +166,7 @@ test("le bloom est en 6 passes : bright-pass, flou H/V séparable en 2 itératio
   assert.ok(engineSrc.includes("BLOOM_DIVISOR = 2"), "bloom à demi-résolution");
 });
 
-test("les 8 paramètres sont lus par le moteur", () => {
+test("les 11 paramètres sont lus par le moteur", () => {
   for (const key of Object.keys(PARAM_SCHEMA)) {
     const re = new RegExp(`(?:\\bp\\.${key}|this\\.params\\.${key})\\b`);
     assert.ok(re.test(engineSrc), `engine.js utilise p.${key}`);
