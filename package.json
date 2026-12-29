@@ -1,6 +1,6 @@
 {
   "name": "moteur-graphique",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Moteur graphique génératif WebGL2 — palette, bruit, dithering Bayer, bloom, grain, distorsion",
   "type": "module",
   "scripts": {

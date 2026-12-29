@@ -1,5 +1,8 @@
 # Moteur graphique
 
+[![CI](https://github.com/bzhaiforge29-gif/moteur-graphique/actions/workflows/ci.yml/badge.svg)](https://github.com/bzhaiforge29-gif/moteur-graphique/actions/workflows/ci.yml)
+[![Pages](https://github.com/bzhaiforge29-gif/moteur-graphique/actions/workflows/pages.yml/badge.svg)](https://bzhaiforge29-gif.github.io/moteur-graphique/)
+
 Petit moteur génératif WebGL2 : champ de gradient animé et bruit fBm, palette multi-arrêts, dithering ordonné de Bayer, bloom, grain et déformation du domaine. HTML + modules ES, zéro dépendance, zéro build.
 
 **Démo en ligne :** https://bzhaiforge29-gif.github.io/moteur-graphique/
