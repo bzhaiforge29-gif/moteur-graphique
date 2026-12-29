@@ -18,6 +18,35 @@ Les modules ES ne se chargent pas en `file://` : passer par un serveur local est
 `palette`, `speed`, `noiseScale`, `bloomIntensity`, `bayerSize`, `ditherAmount`,
 `grainIntensity`, `gradientDistortion` (voir `src/params.js` pour bornes, défauts et presets).
 
+## Interface
+
+Panneau latéral masquable (drawer en bas sur mobile) construit depuis `PARAM_SCHEMA` :
+
+| Contrôle | Libellé affiché |
+|---|---|
+| `palette` | Couleurs de la palette — 2 à 6 couleurs (color input + pastille, ajout/retrait) |
+| `speed` | Vitesse du mouvement |
+| `noiseScale` | Échelle du bruit |
+| `bloomIntensity` | Intensité du bloom |
+| `bayerSize` | Taille de la matrice Bayer — select 2 / 4 / 8 / 16 |
+| `ditherAmount` | Quantité de dithering |
+| `grainIntensity` | Intensité du grain |
+| `gradientDistortion` | Déformation des gradients |
+
+Chaque slider affiche sa valeur numérique (`<output>`) et suit les bornes de `PARAM_SCHEMA`.
+Le sélecteur de presets applique d'un coup les 8 paramètres des 5 entrées de `PRESETS`.
+
+Boutons : **Pause/Lecture**, **Aléatoire** (palette cohérente à rampe de clarté croissante
++ paramètres dans des plages lisibles), **Réinitialiser** (`DEFAULT_PARAMS`),
+**Exporter PNG** (`moteur-graphique-AAAAMMJJ-HHmmss.png`, rendu de la scène seule sans
+l'interface, lu dans le framebuffer puis encodé en PNG), **Masquer/Afficher le panneau**.
+
+Raccourcis clavier (ignorés si un champ de saisie a le focus) :
+`Espace` pause · `R` aléatoire · `S` export PNG · `H` panneau.
+
+Les derniers réglages sont enregistrés en `localStorage` (clé `moteur-graphique:params:v1`) et
+relus au chargement ; une sauvegarde absente ou invalide retombe sur `DEFAULT_PARAMS`.
+
 ## Pipeline de rendu (WebGL2, multi-passes)
 
 | Passe | Cible | Rôle |
@@ -39,9 +68,11 @@ src/params.js     PARAM_SCHEMA, BAYER_SIZES, DEFAULT_PARAMS, PRESETS, clampParam
 src/bayer.js      makeBayerMatrix(size), bayerAt(matrix, size, x, y), ditherIndex(...)
 src/palette.js    hexToRgb, rgbToHex, mapPalette(t, palette)
 src/shaders.js    vertex shader plein écran + 4 shaders de passe (scène, bright, flou, finale)
-src/engine.js     Engine(canvas, params) : WebGL2, cibles FBO, resize DPR ≤ 2, boucle rAF
+src/engine.js     Engine(canvas, params) : WebGL2, cibles FBO, resize DPR ≤ 2, boucle rAF, exportPNG()
+src/panel.js      panneau de contrôle : DOM, presets, actions, raccourcis clavier
+src/ui-model.js   libellés, ids, valeurs affichées, aléatoire, localStorage, nom d'export
 src/main.js       point d'entrée
-tests/            node --test (params, bayer, palette, câblage des shaders)
+tests/            node --test (params, bayer, palette, câblage des shaders, interface)
 ```
 
 ## Tests

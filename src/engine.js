@@ -342,6 +342,41 @@ export class Engine {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  // PNG de la scène seule (aucun élément d'interface) : rendu de l'instant courant puis
+  // lecture du framebuffer par défaut — preserveDrawingBuffer vaut false, un toBlob()
+  // différé serait vide. L'origine WebGL étant en bas à gauche, les lignes sont inversées
+  // avant l'encodage PNG par un canvas 2D.
+  async exportPNG() {
+    const gl = this.gl;
+    this.render(this.time);
+    const width = Math.max(1, this.canvas.width);
+    const height = Math.max(1, this.canvas.height);
+    const pixels = new Uint8Array(width * height * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const error = gl.getError();
+    if (error !== gl.NO_ERROR) {
+      throw new Error(`Engine : lecture du framebuffer échouée (0x${error.toString(16)})`);
+    }
+
+    const surface = document.createElement("canvas");
+    surface.width = width;
+    surface.height = height;
+    const ctx = surface.getContext("2d");
+    if (!ctx) throw new Error("Engine : contexte 2D indisponible pour l'export");
+    const image = ctx.createImageData(width, height);
+    const rowBytes = width * 4;
+    for (let y = 0; y < height; y++) {
+      const src = (height - 1 - y) * rowBytes;
+      image.data.set(pixels.subarray(src, src + rowBytes), y * rowBytes);
+    }
+    ctx.putImageData(image, 0, 0);
+
+    const blob = await new Promise((resolve) => surface.toBlob(resolve, "image/png"));
+    if (!blob) throw new Error("Engine : encodage PNG impossible");
+    return blob;
+  }
+
   start() {
     if (this.running) return;
     this.running = true;

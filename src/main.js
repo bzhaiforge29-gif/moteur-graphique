@@ -1,16 +1,18 @@
-// Point d'entrée : instancie le moteur avec les paramètres par défaut.
-// Le panneau de contrôle complet est construit dans la carte « Interface ».
+// Point d'entrée : instancie le moteur avec les derniers réglages enregistrés
+// (DEFAULT_PARAMS au premier chargement) puis construit le panneau de contrôle.
 
 import { Engine } from "./engine.js";
-import { DEFAULT_PARAMS } from "./params.js";
+import { initPanel } from "./panel.js";
+import { defaultStorage, loadStoredParams } from "./ui-model.js";
 
 const canvas = document.getElementById("scene");
 const status = document.getElementById("status");
 
 try {
-  const engine = new Engine(canvas, DEFAULT_PARAMS);
+  const engine = new Engine(canvas, loadStoredParams(defaultStorage()));
   engine.start();
   window.engine = engine;
+  window.panel = initPanel(engine, { status });
 } catch (error) {
   if (status) status.textContent = `Rendu indisponible : ${error.message}`;
   throw error;
