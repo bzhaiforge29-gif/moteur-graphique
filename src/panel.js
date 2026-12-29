@@ -1,6 +1,7 @@
 // Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (13 contrôles + presets),
-// câble pause/aléatoire/réinitialisation/export PNG, les raccourcis clavier et la
-// sauvegarde des derniers réglages en localStorage. Aucune dépendance externe.
+// câble pause/aléatoire/réinitialisation/export PNG, export vidéo WebM, partage par URL,
+// presets personnalisés (enregistrement, suppression, import/export JSON), les raccourcis
+// clavier et la sauvegarde des derniers réglages en localStorage. Aucune dépendance externe.
 
 import { DEFAULT_PARAMS, PARAM_SCHEMA, PRESETS, clampParams } from "./params.js";
 import {
@@ -12,11 +13,24 @@ import {
   defaultStorage,
   exportFilename,
   formatValue,
+  presetsFilename,
   randomParams,
   removePaletteColor,
   saveStoredParams,
   valueId,
 } from "./ui-model.js";
+import { buildShareUrl, copyText, writeShareHash } from "./share.js";
+import { MAX_PRESET_NAME, createUserPresets } from "./user-presets.js";
+import {
+  VideoRecorder,
+  createAsciiCompositor,
+  downloadBlob,
+  recordButtonLabel,
+  recorderFilename,
+} from "./recorder.js";
+
+// Valeur du <option> d'un preset personnalisé : préfixe distinctif des noms intégrés.
+const USER_PRESET_PREFIX = "user:";
 
 // Petit constructeur d'éléments : `text` remplit le contenu, `on` attache des écouteurs,
 // les propriétés connues de l'élément sont affectées directement, le reste en attribut.
@@ -51,19 +65,40 @@ export function initPanel(engine, options = {}) {
   const panel = options.panel ?? doc.getElementById("panel");
   const toggleButton = options.toggle ?? doc.getElementById("btn-panel");
   const statusEl = options.status ?? doc.getElementById("status");
+  const env = options.env ?? globalThis;
+  const historyObj = options.history ?? (env ? env.history : null);
+  const currentHref =
+    typeof options.href === "function"
+      ? options.href
+      : () => {
+          try {
+            return env && env.location ? String(env.location.href) : "";
+          } catch {
+            return "";
+          }
+        };
   if (!panel) throw new Error("initPanel : panneau #panel introuvable");
 
   let params = clampParams(engine.getParams());
   let exporting = false;
   let paletteRows = [];
   const fields = new Map();
+  const userPresets = createUserPresets(storage);
+  const recorder = new VideoRecorder(engine.canvas, { env, onStateChange: syncRecordButton });
 
   function setStatus(message) {
     if (statusEl) statusEl.textContent = message ?? "";
   }
 
+  // Chaque changement de réglage est persisté et reflété dans le fragment de l'URL
+  // (le lien de la barre d'adresse reste toujours partageable).
   function persist() {
     saveStoredParams(storage, params);
+    syncUrl();
+  }
+
+  function syncUrl() {
+    writeShareHash(historyObj, currentHref(), params);
   }
 
   // ——— Construction des contrôles ————————————————————————————————————————
@@ -73,8 +108,68 @@ export function initPanel(engine, options = {}) {
     class: "preset-select",
     on: { change: onPresetChange },
   });
-  presetSelect.append(h("option", { value: "", text: PRESET_CUSTOM_LABEL }));
-  for (const name of Object.keys(PRESETS)) presetSelect.append(h("option", { value: name, text: name }));
+
+  const presetNameInput = h("input", {
+    id: "preset-name",
+    class: "text-input",
+    type: "text",
+    maxlength: String(MAX_PRESET_NAME),
+    placeholder: "Nom du preset",
+    "aria-label": "Nom du preset",
+    on: { keydown: onPresetNameKey },
+  });
+
+  const presetSaveButton = h("button", {
+    id: "btn-preset-save",
+    type: "button",
+    class: "btn btn-subtle",
+    text: "Enregistrer le preset…",
+    on: { click: saveCurrentPreset },
+  });
+
+  const presetDeleteButton = h("button", {
+    id: "btn-preset-delete",
+    type: "button",
+    class: "btn btn-subtle",
+    text: "Supprimer le preset",
+    on: { click: deleteCurrentPreset },
+  });
+
+  const presetExportButton = h("button", {
+    id: "btn-preset-export",
+    type: "button",
+    class: "btn btn-subtle",
+    text: "Exporter JSON",
+    on: { click: exportUserPresets },
+  });
+
+  const presetImportButton = h("button", {
+    id: "btn-preset-import",
+    type: "button",
+    class: "btn btn-subtle",
+    text: "Importer JSON",
+    on: { click: () => presetFileInput.click() },
+  });
+
+  const presetFileInput = h("input", {
+    id: "preset-import-file",
+    type: "file",
+    accept: "application/json,.json",
+    hidden: true,
+    on: { change: importUserPresetsFile },
+  });
+
+  const presetField = h("div", { class: "field preset-field", id: "preset-field" }, [
+    h("label", { for: "preset-select", text: "Preset" }),
+    presetSelect,
+    h("div", { class: "preset-row" }, [presetNameInput, presetSaveButton]),
+    h("div", { class: "preset-row preset-row-actions" }, [
+      presetExportButton,
+      presetImportButton,
+      presetDeleteButton,
+    ]),
+    presetFileInput,
+  ]);
 
   const paletteList = h("div", { id: "palette-list", class: "palette-list" });
 
@@ -134,14 +229,25 @@ export function initPanel(engine, options = {}) {
     on: { click: exportImage },
   });
 
+  const recordButton = h("button", {
+    id: "btn-record",
+    type: "button",
+    class: "btn btn-accent btn-record",
+    text: recordButtonLabel(false),
+    "aria-pressed": "false",
+    on: { click: toggleRecording },
+  });
+
+  const shareButton = h("button", {
+    id: "btn-share",
+    type: "button",
+    class: "btn",
+    text: "Copier le lien",
+    on: { click: copyShareLink },
+  });
+
   // Champs dans l'ordre de PARAM_SCHEMA : sliders, select Bayer, palette.
-  const body = h("div", { class: "panel-body" }, [
-    h("div", { class: "field" }, [
-      h("label", { for: "preset-select", text: "Preset" }),
-      presetSelect,
-    ]),
-    paletteField,
-  ]);
+  const body = h("div", { class: "panel-body" }, [presetField, paletteField]);
 
   for (const key of Object.keys(PARAM_SCHEMA)) {
     const schema = PARAM_SCHEMA[key];
@@ -150,10 +256,17 @@ export function initPanel(engine, options = {}) {
   }
 
   body.append(
-    h("div", { class: "actions" }, [pauseButton, randomButton, resetButton, exportButton]),
+    h("div", { class: "actions" }, [
+      pauseButton,
+      randomButton,
+      resetButton,
+      exportButton,
+      recordButton,
+      shareButton,
+    ]),
     h("p", {
       class: "hint",
-      text: "Espace : pause · R : aléatoire · S : export PNG · H : panneau",
+      text: "Espace : pause · R : aléatoire · S : export PNG · V : vidéo WebM · H : panneau",
     }),
   );
 
@@ -329,23 +442,226 @@ export function initPanel(engine, options = {}) {
 
   // ——— Presets ——————————————————————————————————————————————————————————
 
+  // Reconstruit les options : « Personnalisé », les 5 presets intégrés, puis les presets
+  // personnalisés dans un groupe « Mes presets » (valeur préfixée `user:`).
+  function rebuildPresetOptions() {
+    const previous = presetSelect.value;
+    presetSelect.textContent = "";
+    presetSelect.append(h("option", { value: "", text: PRESET_CUSTOM_LABEL }));
+    for (const name of Object.keys(PRESETS)) presetSelect.append(h("option", { value: name, text: name }));
+    const customs = userPresets.list();
+    if (customs.length) {
+      const group = h("optgroup", { label: "Mes presets" });
+      for (const entry of customs) {
+        group.append(h("option", { value: `${USER_PRESET_PREFIX}${entry.name}`, text: entry.name }));
+      }
+      presetSelect.append(group);
+    }
+    presetSelect.value = hasPresetOption(previous) ? previous : "";
+    syncPresetDelete();
+  }
+
+  function hasPresetOption(value) {
+    const options = presetSelect.options;
+    for (let i = 0; i < options.length; i++) {
+      if (options[i].value === value) return true;
+    }
+    return false;
+  }
+
+  function selectedUserPresetName() {
+    const value = presetSelect.value;
+    return value.startsWith(USER_PRESET_PREFIX) ? value.slice(USER_PRESET_PREFIX.length) : "";
+  }
+
+  function syncPresetDelete() {
+    const name = selectedUserPresetName();
+    presetDeleteButton.disabled = !name;
+    presetDeleteButton.setAttribute(
+      "aria-label",
+      name ? `Supprimer le preset ${name}` : "Supprimer le preset (sélectionnez un preset personnalisé)",
+    );
+  }
+
   function onPresetChange(event) {
-    const name = event.target.value;
-    const preset = PRESETS[name];
-    if (!preset) return;
-    applyParams(preset, name);
+    const value = event.target.value;
+    if (value.startsWith(USER_PRESET_PREFIX)) {
+      const entry = userPresets.get(value.slice(USER_PRESET_PREFIX.length));
+      if (!entry) {
+        rebuildPresetOptions();
+        return;
+      }
+      applyParams(entry.params, value);
+      return;
+    }
+    const preset = PRESETS[value];
+    if (!preset) {
+      syncPresetDelete();
+      return;
+    }
+    applyParams(preset, value);
+  }
+
+  function onPresetNameKey(event) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    saveCurrentPreset();
   }
 
   function setPresetCustom() {
     presetSelect.value = "";
+    syncPresetDelete();
   }
 
-  function applyParams(next, presetName = "") {
+  function applyParams(next, presetValue = "") {
     params = clampParams(next);
     engine.setParams(params);
     syncAll();
-    presetSelect.value = PRESETS[presetName] ? presetName : "";
+    presetSelect.value = hasPresetOption(presetValue) ? presetValue : "";
+    syncPresetDelete();
     persist();
+  }
+
+  // « Enregistrer le preset… » : le nom vient du champ texte, le contenu des réglages courants.
+  function saveCurrentPreset() {
+    const result = userPresets.save(presetNameInput.value, params);
+    if (!result.ok) {
+      setStatus(`Preset non enregistré : ${result.reason}`);
+      return;
+    }
+    presetNameInput.value = "";
+    rebuildPresetOptions();
+    presetSelect.value = `${USER_PRESET_PREFIX}${result.entry.name}`;
+    syncPresetDelete();
+    setStatus(
+      result.updated
+        ? `Preset « ${result.entry.name} » mis à jour`
+        : `Preset « ${result.entry.name} » enregistré`,
+    );
+  }
+
+  function deleteCurrentPreset() {
+    const name = selectedUserPresetName();
+    if (!name) return;
+    const removed = userPresets.remove(name);
+    rebuildPresetOptions();
+    presetSelect.value = "";
+    syncPresetDelete();
+    setStatus(removed ? `Preset « ${name} » supprimé` : `Preset « ${name} » introuvable`);
+  }
+
+  function exportUserPresets() {
+    const json = userPresets.export();
+    const name = presetsFilename(new Date());
+    const blob = new Blob([json], { type: "application/json" });
+    if (!downloadBlob(doc, blob, name)) {
+      setStatus("Export des presets impossible");
+      return;
+    }
+    setStatus(`Presets exportés : ${name}`);
+  }
+
+  function readFileText(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new env.FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("lecture du fichier impossible"));
+      reader.readAsText(file);
+    });
+  }
+
+  async function importUserPresetsFile(event) {
+    const input = event.target;
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    try {
+      const text = typeof file.text === "function" ? await file.text() : await readFileText(file);
+      const report = userPresets.import(text);
+      rebuildPresetOptions();
+      if (!report.ok) {
+        setStatus(`Import impossible : ${report.error ?? "fichier invalide"}`);
+        return;
+      }
+      setStatus(
+        `Presets importés : ${report.added} ajouté(s), ${report.updated} mis à jour, ${report.skipped} ignoré(s)`,
+      );
+    } catch (error) {
+      setStatus(`Import impossible : ${error.message}`);
+    } finally {
+      if (input) input.value = "";
+    }
+  }
+
+  // ——— Export vidéo WebM ————————————————————————————————————————————————
+
+  function syncRecordButton() {
+    const active = recorder.recording;
+    recordButton.textContent = recordButtonLabel(active);
+    recordButton.setAttribute("aria-pressed", String(active));
+    recordButton.setAttribute(
+      "aria-label",
+      active ? "Arrêter l'enregistrement vidéo" : "Enregistrer une vidéo WebM",
+    );
+    recordButton.classList.toggle("is-recording", active);
+  }
+
+  async function startRecording() {
+    if (!recorder.supported) {
+      setStatus("Enregistrement vidéo non supporté par ce navigateur");
+      return;
+    }
+    if (recorder.recording) return;
+    try {
+      // Mode ASCII : on capture le composite fond + glyphes (ce que l'utilisateur voit),
+      // le canvas WebGL ne portant pas les glyphes. Mode dither : le canvas directement.
+      const compositor = params.renderMode === "ascii" ? createAsciiCompositor(engine, doc) : null;
+      recorder.start({ compositor });
+      syncRecordButton();
+      setStatus("Enregistrement vidéo en cours…");
+    } catch (error) {
+      syncRecordButton();
+      setStatus(`Enregistrement impossible : ${error.message}`);
+    }
+  }
+
+  async function stopRecording() {
+    if (!recorder.recording) return;
+    let blob = null;
+    try {
+      blob = await recorder.stop();
+    } catch (error) {
+      syncRecordButton();
+      setStatus(`Enregistrement impossible : ${error.message}`);
+      return;
+    }
+    syncRecordButton();
+    if (!blob || blob.size === 0) {
+      setStatus("Enregistrement vide : aucun fichier exporté");
+      return;
+    }
+    const name = recorderFilename(new Date());
+    if (!downloadBlob(doc, blob, name)) {
+      setStatus(`Enregistrement terminé : téléchargement de ${name} impossible`);
+      return;
+    }
+    setStatus(`Vidéo exportée : ${name}`);
+  }
+
+  function toggleRecording() {
+    return recorder.recording ? stopRecording() : startRecording();
+  }
+
+  // ——— Partage par URL ——————————————————————————————————————————————————
+
+  async function copyShareLink() {
+    const url = buildShareUrl(currentHref(), params);
+    const ok = await copyText(url, env);
+    if (ok) {
+      setStatus("Lien copié dans le presse-papiers");
+      return;
+    }
+    syncUrl();
+    setStatus("Copie impossible : le lien est dans la barre d'adresse");
   }
 
   // ——— Actions ——————————————————————————————————————————————————————————
@@ -432,6 +748,9 @@ export function initPanel(engine, options = {}) {
     } else if (lower === "s") {
       event.preventDefault();
       exportImage();
+    } else if (lower === "v") {
+      event.preventDefault();
+      toggleRecording();
     } else if (lower === "h") {
       event.preventDefault();
       togglePanel();
@@ -445,6 +764,13 @@ export function initPanel(engine, options = {}) {
 
   syncAll();
   syncPause();
+  rebuildPresetOptions();
+  if (!recorder.supported) {
+    recordButton.disabled = true;
+    recordButton.title = "Enregistrement vidéo non supporté par ce navigateur";
+  }
+  syncRecordButton();
+  syncUrl();
   setPanelOpen(!panel.hidden);
   setStatus("");
 
@@ -457,9 +783,14 @@ export function initPanel(engine, options = {}) {
     applyReset,
     applyParams,
     exportImage,
+    toggleRecording,
+    copyShareLink,
+    recorder,
+    userPresets,
     destroy() {
       doc.removeEventListener("keydown", onKeyDown);
       if (toggleButton) toggleButton.removeEventListener("click", togglePanel);
+      if (recorder.recording) recorder.stop();
     },
   };
 }

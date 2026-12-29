@@ -246,6 +246,38 @@ select {
 .btn-accent { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--accent); }
 .btn-subtle { font-size: 12px; color: var(--muted); }
 
+/* Enregistrement vidéo en cours : le bouton passe en rouge et affiche « Arrêter ». */
+.btn-record.is-recording {
+  border-color: color-mix(in srgb, #ff5d5d 60%, var(--line));
+  color: #ff8a8a;
+}
+
+/* ——— Presets personnalisés ————————————————————————————————————————————— */
+
+/* Nom du preset sur toute la largeur, puis le bouton d'enregistrement ; en dessous
+   exporter / importer côte à côte et supprimer sur toute la ligne. */
+.preset-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.preset-row .text-input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+}
+
+.preset-row .btn { white-space: nowrap; }
+
+.preset-row-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.preset-row-actions #btn-preset-delete { grid-column: 1 / -1; }
+
 .hint {
   margin: 2px 0 0;
   color: var(--muted);

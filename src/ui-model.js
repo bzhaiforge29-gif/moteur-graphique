@@ -63,6 +63,12 @@ export function exportFilename(date = new Date()) {
   return `moteur-graphique-${jour}-${heure}.png`;
 }
 
+// Horodatage local compact pour l'export des presets personnalisés :
+// moteur-graphique-presets-AAAAMMJJ-HHmmss.json
+export function presetsFilename(date = new Date()) {
+  return `moteur-graphique-presets-${exportFilename(date).slice("moteur-graphique-".length).replace(/\.png$/, ".json")}`;
+}
+
 // localStorage peut lever (mode privé, iframe sans origine) : on renvoie null au lieu de jeter.
 export function defaultStorage() {
   try {
