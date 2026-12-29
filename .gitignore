@@ -3,5 +3,6 @@ node_modules/
 *.log
 *.png
 !apercu/*.png
+!docs/*.png
 .cache/
 tmp/
