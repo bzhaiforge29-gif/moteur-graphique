@@ -89,6 +89,44 @@ test("mapPalette : palette 2 à 6 arrêts, résultats dans [0,1]", () => {
   }
 });
 
+test("mapPalette : les nœuds i/(n−1) tombent exactement sur chaque arrêt", () => {
+  for (const preset of Object.values(PRESETS)) {
+    const pal = preset.palette;
+    const n = pal.length;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      assert.deepEqual(mapPalette(t, pal), hexToRgb(pal[i]), `${n} arrêts, nœud ${i}`);
+    }
+  }
+});
+
+test("mapPalette : interpolation linéaire exacte entre deux arrêts consécutifs", () => {
+  const pal = ["#000000", "#204060", "#ff8000", "#ffffff"];
+  const n = pal.length;
+  for (let i = 0; i < n - 1; i++) {
+    const a = hexToRgb(pal[i]);
+    const b = hexToRgb(pal[i + 1]);
+    for (const f of [0.25, 0.5, 0.75]) {
+      const t = (i + f) / (n - 1);
+      const got = mapPalette(t, pal);
+      const expected = a.map((v, k) => v + (b[k] - v) * f);
+      for (let k = 0; k < 3; k++) assert.ok(near(got[k], expected[k], 1e-12), `segment ${i} f=${f} canal ${k}`);
+    }
+  }
+});
+
+test("mapPalette : palette à un arrêt, entrée non mutée, t fractionnaire", () => {
+  assert.deepEqual(mapPalette(0.37, ["#336699"]), hexToRgb("#336699"));
+  assert.deepEqual(mapPalette(0, ["#336699"]), hexToRgb("#336699"));
+
+  const pal = ["#000000", "#ffffff"];
+  const copy = [...pal];
+  mapPalette(0.5, pal);
+  assert.deepEqual(pal, copy, "la palette n'est pas mutée");
+  assert.deepEqual(mapPalette(0.5, ["#000000", [1, 1, 1]]), [0.5, 0.5, 0.5], "arrêts en triplets acceptés");
+  assert.notEqual(mapPalette(0, ["#000000", "#ffffff"]), mapPalette(1, ["#000000", "#ffffff"]));
+});
+
 test("mapPalette : entrées invalides", () => {
   assert.throws(() => mapPalette(0.5, []), TypeError);
   assert.throws(() => mapPalette(0.5, null), TypeError);

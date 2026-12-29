@@ -37,3 +37,19 @@ export function bayerAt(matrix, size, x, y) {
   const my = ((Math.trunc(y) % n) + n) % n;
   return (matrix[my][mx] + 0.5) / (n * n);
 }
+
+// Index de palette après dithering ordonné — même formule que la passe finale du shader
+// (ALGORITHMES.md §3, k = 1.0) :
+//   i = clamp(floor(t · (N−1) + (B − ½) · amount), 0, N−1)
+// threshold ∈ (0,1) est la valeur renvoyée par bayerAt ; amount = ditherAmount.
+// amount = 0 → postérisation franche ; amount = 1 → trame pleine. La moyenne spatiale de
+// l'index vaut t · (N−1) − ½ : le demi-pas est le biais propre au floor.
+export function ditherIndex(t, threshold, amount, count) {
+  const n = Math.max(1, Math.trunc(count) || 1);
+  if (n === 1) return 0;
+  const tt = Math.min(1, Math.max(0, Number.isFinite(t) ? t : 0));
+  const B = Number.isFinite(threshold) ? threshold : 0.5;
+  const amount01 = Math.min(1, Math.max(0, Number.isFinite(amount) ? amount : 0));
+  const raw = Math.floor(tt * (n - 1) + (B - 0.5) * amount01);
+  return Math.min(n - 1, Math.max(0, raw));
+}

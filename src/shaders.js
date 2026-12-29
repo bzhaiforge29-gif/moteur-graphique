@@ -1,9 +1,16 @@
-// Shaders GLSL ES 3.00. Passe unique de base : champ gradient + fBm + déformation,
-// dithering ordonné de Bayer sur l'index de palette, palette, grain.
-// Le bloom multi-passes (uBloomIntensity) est réservé à la carte « Effets ».
+// Shaders GLSL ES 3.00 du pipeline multi-passes (voir ALGORITHMES.md §0, §5, §6).
+//   ① SCENE_SHADER   : champ gradient animé + fBm + déformation du domaine
+//                      → rgb = couleur continue de la rampe, a = t ∈ [0,1]
+//   ② BRIGHT_SHADER  : bright-pass sur t (seuil 0.60, genou 0.05) vers une cible ½ résolution
+//   ③–⑥ BLUR_SHADER  : flou gaussien séparable 9 prises (σ = 2.5), H puis V, 2 itérations
+//   ⑦ FRAGMENT_SHADER: passe finale — t′ = t + bloom × bloomIntensity, dithering de Bayer sur
+//                      l'index, palette, grain, encodage gamma
 
 export const MAX_PALETTE_STOPS = 6;
 export const BAYER_MATRIX_UNIFORM_MAX = 256; // 16 × 16
+export const BLOOM_THRESHOLD = 0.6;
+export const BLOOM_KNEE = 0.05;
+export const BLOOM_BLUR_ITERATIONS = 2; // H puis V, deux fois
 
 export const VERTEX_SHADER = `#version 300 es
 // Triangle plein écran sans tampon : 3 sommets couvrant [-1,1]².
@@ -13,7 +20,8 @@ void main() {
 }
 `;
 
-export const FRAGMENT_SHADER = `#version 300 es
+// ——— ① Passe scène ————————————————————————————————————————————————————
+export const SCENE_SHADER = `#version 300 es
 precision highp float;
 precision highp int;
 
@@ -21,15 +29,10 @@ uniform vec2  uResolution;
 uniform float uTime;               // T : temps scène accumulé (s)
 uniform float uNoiseScale;
 uniform float uGradientDistortion;
-uniform float uBloomIntensity;     // réservé à la passe bloom (multi-passes)
-uniform int   uBayerSize;          // 2, 4, 8 ou 16
-uniform int   uBayerMatrix[256];   // matrice de Bayer aplatie, taille × taille
-uniform float uDitherAmount;
-uniform float uGrainIntensity;
 uniform vec3  uPalette[6];
 uniform int   uPaletteCount;
 
-out vec4 fragColor;
+out vec4 fragColor;                // rgb = couleur continue, a = t ∈ [0,1]
 
 float hash21(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -55,10 +58,14 @@ float fbm(vec2 p, int oct) {
   return s / acc;
 }
 
-float hashGrain(uint x, uint y, uint f) {
-  uint n = x * 0x9E3779B1u ^ y * 0x85EBCA77u ^ f * 0xC2B2AE3Du;
-  n ^= n >> 16; n *= 0x7FEB352Du; n ^= n >> 15; n *= 0x846CA68Bu; n ^= n >> 16;
-  return float(n & 0xFFFFFFu) / 16777216.0 * 2.0 - 1.0;
+// Rampe de palette continue (interpolation linéaire sRGB, identique à mapPalette).
+vec3 paletteRamp(float t) {
+  int n = uPaletteCount;
+  if (n <= 1) return uPalette[0];
+  float u = clamp(t, 0.0, 1.0) * float(n - 1);
+  int i = int(min(floor(u), float(n - 2)));
+  float f = clamp(u - float(i), 0.0, 1.0);
+  return mix(uPalette[i], uPalette[i + 1], f);
 }
 
 void main() {
@@ -80,7 +87,86 @@ void main() {
   float n = fbm(p2 * uNoiseScale + vec2(0.0, 0.15 * T), 5);
   float t = clamp(0.60 * g01 + 0.40 * smoothstep(0.25, 0.75, n), 0.0, 1.0);
 
-  // §3 dithering ordonné : sélection de l'index de palette (k = 1.0)
+  fragColor = vec4(paletteRamp(t), t);
+}
+`;
+
+// ——— ② Bright-pass sur t (entrée du bloom) ————————————————————————————
+export const BRIGHT_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uScene;
+uniform vec2  uResolution;   // résolution de la cible (½ résolution)
+uniform float uThreshold;    // 0.60
+
+out vec4 fragColor;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float t = texture(uScene, uv).a;
+  // excess-only avec genou doux : une zone claire étendue ne s'auto-éclaire pas
+  float b = max(t - uThreshold, 0.0) * smoothstep(uThreshold - 0.05, uThreshold + 0.05, t);
+  fragColor = vec4(b, b, b, 1.0);
+}
+`;
+
+// ——— ③–⑥ Flou gaussien séparable 9 prises (σ = 2.5) ——————————————————
+export const BLUR_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uSource;
+uniform vec2  uResolution;
+uniform vec2  uDirection;   // pas d'un texel le long de l'axe : (1/w, 0) ou (0, 1/h)
+
+out vec4 fragColor;
+
+const float W[5] = float[5](0.1716, 0.1584, 0.1246, 0.0835, 0.0477); // somme = 1
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  float sum = texture(uSource, uv).r * W[0];
+  for (int i = 1; i < 5; i++) {
+    vec2 o = uDirection * float(i);
+    sum += W[i] * (texture(uSource, uv + o).r + texture(uSource, uv - o).r);
+  }
+  fragColor = vec4(sum, sum, sum, 1.0);
+}
+`;
+
+// ——— ⑦ Passe finale ——————————————————————————————————————————————————
+export const FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+precision highp int;
+
+uniform sampler2D uScene;          // a = t continu
+uniform sampler2D uBloom;          // halo flouté (½ résolution, canal r)
+
+uniform vec2  uResolution;
+uniform float uTime;
+uniform float uBloomIntensity;
+uniform int   uBayerSize;          // 2, 4, 8 ou 16
+uniform int   uBayerMatrix[256];   // matrice de Bayer aplatie, taille × taille
+uniform float uDitherAmount;
+uniform float uGrainIntensity;
+uniform vec3  uPalette[6];
+uniform int   uPaletteCount;
+
+out vec4 fragColor;
+
+float hashGrain(uint x, uint y, uint f) {
+  uint n = x * 0x9E3779B1u ^ y * 0x85EBCA77u ^ f * 0xC2B2AE3Du;
+  n ^= n >> 16; n *= 0x7FEB352Du; n ^= n >> 15; n *= 0x846CA68Bu; n ^= n >> 16;
+  return float(n & 0xFFFFFFu) / 16777216.0 * 2.0 - 1.0;
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+
+  // §5 bloom en espace t : composition additive × bloomIntensity, avant la palette
+  // (l'image finale reste ainsi strictement dans la palette).
+  float t = clamp(texture(uScene, uv).a + uBloomIntensity * texture(uBloom, uv).r, 0.0, 1.0);
+
+  // §3 dithering ordonné de Bayer sur l'index de palette (k = 1.0)
   ivec2 ip = ivec2(gl_FragCoord.xy);
   int n2 = uBayerSize * uBayerSize;
   int bayerIndex = (ip.y % uBayerSize) * uBayerSize + (ip.x % uBayerSize);
@@ -88,15 +174,22 @@ void main() {
   int N = uPaletteCount;
   int i = int(clamp(floor(t * float(N - 1) + (B - 0.5) * uDitherAmount), 0.0, float(N - 1)));
 
-  // §4 palette (couleur quantifiée)
+  // §4 palette : couleur quantifiée (définie en sRGB)
   vec3 c = uPalette[i];
 
-  // §6 grain : 24 Hz, pondéré par la luminance
-  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float wL = 0.35 + 0.65 * 4.0 * luma * (1.0 - luma);
-  float gr = hashGrain(uint(ip.x), uint(ip.y), uint(floor(T * 24.0)));
-  c = clamp(c + gr * uGrainIntensity * 0.12 * wL, 0.0, 1.0);
+  // §7 gamma : décodage sRGB 2.2 → lumière linéaire, puis encodage sRGB 2.2.
+  // La palette étant définie en sRGB, l'aller-retour est neutre (une couleur de palette
+  // seule ressort exactement telle quelle) ; le passage en linéaire est le point d'entrée
+  // d'une éventuelle addition de lumière.
+  vec3 lin = pow(c, vec3(2.2));
+  vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
 
-  fragColor = vec4(c, 1.0);
+  // §6 grain : après la palette, 24 Hz, pondéré par la luminance (plancher 0.35)
+  float luma = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+  float wL = 0.35 + 0.65 * 4.0 * luma * (1.0 - luma);
+  float gr = hashGrain(uint(ip.x), uint(ip.y), uint(floor(uTime * 24.0)));
+  srgb = clamp(srgb + gr * uGrainIntensity * 0.12 * wL, 0.0, 1.0);
+
+  fragColor = vec4(srgb, 1.0);
 }
 `;

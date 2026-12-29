@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { makeBayerMatrix, bayerAt } from "../src/bayer.js";
+import { makeBayerMatrix, bayerAt, ditherIndex } from "../src/bayer.js";
 import { BAYER_SIZES } from "../src/params.js";
 
 test("matrices de Bayer 2 et 4 conformes à la récursion M_2n", () => {
@@ -97,6 +97,94 @@ test("bayerAt est périodique modulo la taille", () => {
 test("bayerAt sans size explicite utilise la taille de la matrice", () => {
   const m = makeBayerMatrix(8);
   assert.equal(bayerAt(m, undefined, 5, 2), bayerAt(m, 8, 5, 2));
+});
+
+test("Bayer : les n² seuils normalisés sont dans [0,1) et couvrent [0,1) uniformément", () => {
+  for (const n of BAYER_SIZES) {
+    const m = makeBayerMatrix(n);
+    const thresholds = [];
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) thresholds.push(bayerAt(m, n, x, y));
+    }
+    for (const b of thresholds) assert.ok(b >= 0 && b < 1, `n=${n} seuil ${b} ∈ [0,1)`);
+
+    // Couverture ordonnée : exactement k seuils sous k/n² (propriété du dithering ordonné).
+    for (let k = 0; k <= n * n; k++) {
+      const limit = k / (n * n);
+      const below = thresholds.filter((b) => b < limit).length;
+      assert.equal(below, k, `n=${n} k=${k} : ${below} seuils < ${limit}`);
+    }
+  }
+});
+
+test("ditherIndex : index de palette borné, formule du shader", () => {
+  // amount = 0 → postérisation franche : floor(t · (N−1))
+  for (const [t, N, expected] of [
+    [0, 4, 0],
+    [0.2, 4, 0],
+    [0.5, 4, 1],
+    [0.99, 4, 2],
+    [1, 4, 3],
+    [0.5, 2, 0],
+    [1, 2, 1],
+    [0.5, 1, 0],
+  ]) {
+    assert.equal(ditherIndex(t, 0.9, 0, N), expected, `t=${t} N=${N} sans dither`);
+  }
+
+  // amount = 1 : le seuil de Bayer décale la quantification d'un cran
+  assert.equal(ditherIndex(0.75, 0.875, 1, 2), 1, "seuil haut → index supérieur");
+  assert.equal(ditherIndex(0.75, 0.125, 1, 2), 0, "seuil bas → index inférieur");
+  assert.equal(ditherIndex(0.5, 0.5, 1, 2), 0, "seuil médian → pas de décalage");
+
+  // bornes : jamais hors [0, N−1]
+  for (const N of [2, 4, 6]) {
+    for (const t of [-1, 0, 0.001, 0.5, 0.999, 1, 2, NaN]) {
+      for (const B of [0.001, 0.5, 0.999]) {
+        for (const a of [0, 0.5, 1]) {
+          const i = ditherIndex(t, B, a, N);
+          assert.ok(Number.isInteger(i) && i >= 0 && i <= N - 1, `N=${N} t=${t} B=${B} a=${a} → ${i}`);
+        }
+      }
+    }
+  }
+});
+
+test("ditherIndex : la moyenne sur la matrice de Bayer suit la rampe (biais floor −½)", () => {
+  for (const n of BAYER_SIZES) {
+    const m = makeBayerMatrix(n);
+    for (const N of [2, 4, 6]) {
+      for (const t of [0.35, 0.5, 0.65, 0.8]) {
+        const x = t * (N - 1);
+        if (x < 0.5 || x > N - 1.5) continue; // hors zone : l'écrêtage domine
+        let sum = 0;
+        let count = 0;
+        for (let y = 0; y < n; y++) {
+          for (let x2 = 0; x2 < n; x2++) {
+            sum += ditherIndex(t, bayerAt(m, n, x2, y), 1, N);
+            count++;
+          }
+        }
+        const mean = sum / count;
+        // E[idx] = t·(N−1) − ½ ± ½/n² (ALGORITHMES.md §3)
+        assert.ok(
+          Math.abs(mean - (x - 0.5)) <= 0.5 / (n * n) + 1e-12,
+          `n=${n} N=${N} t=${t} : moyenne ${mean} vs ${x - 0.5}`,
+        );
+      }
+    }
+  }
+});
+
+test("ditherIndex : monotone en t pour un seuil fixé", () => {
+  for (const B of [0.0625, 0.5, 0.9375]) {
+    let prev = -1;
+    for (let k = 0; k <= 40; k++) {
+      const i = ditherIndex(k / 40, B, 1, 5);
+      assert.ok(i >= prev, `B=${B} t=${k / 40} : ${i} < ${prev}`);
+      prev = i;
+    }
+  }
 });
 
 test("taille invalide rejetée", () => {
