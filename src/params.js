@@ -1,0 +1,149 @@
+// Modèle de paramètres du moteur : bornes, valeurs par défaut, presets, normalisation.
+// Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, DEFAULT_PARAMS, PRESETS, clampParams(p).
+
+export const BAYER_SIZES = [2, 4, 8, 16];
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+export const DEFAULT_PALETTE = ["#0b0f1a", "#1f3b6b", "#e08b4a", "#f7f1d8"];
+
+// Ordre = ordre d'affichage du panneau.
+export const PARAM_SCHEMA = {
+  palette: {
+    type: "palette",
+    label: "Palette",
+    min: 2,
+    max: 6,
+    step: 1,
+    default: DEFAULT_PALETTE,
+  },
+  speed: { type: "range", label: "Vitesse", min: 0, max: 4, step: 0.01, default: 1 },
+  noiseScale: { type: "range", label: "Échelle du bruit", min: 0.5, max: 12, step: 0.1, default: 3 },
+  bloomIntensity: { type: "range", label: "Bloom", min: 0, max: 2, step: 0.01, default: 0.6 },
+  bayerSize: {
+    type: "select",
+    label: "Matrice de Bayer",
+    options: BAYER_SIZES,
+    min: 2,
+    max: 16,
+    step: 1,
+    default: 8,
+  },
+  ditherAmount: { type: "range", label: "Dithering", min: 0, max: 1, step: 0.01, default: 0.7 },
+  grainIntensity: { type: "range", label: "Grain", min: 0, max: 1, step: 0.01, default: 0.25 },
+  gradientDistortion: { type: "range", label: "Déformation", min: 0, max: 2, step: 0.01, default: 0.5 },
+};
+
+export const DEFAULT_PARAMS = {
+  palette: [...DEFAULT_PALETTE],
+  speed: 1.0,
+  noiseScale: 3.0,
+  bloomIntensity: 0.6,
+  bayerSize: 8,
+  ditherAmount: 0.7,
+  grainIntensity: 0.25,
+  gradientDistortion: 0.5,
+};
+
+// 5 presets repris de la spec (ALGORITHMES.md §8).
+export const PRESETS = {
+  "Terminal 1-bit": {
+    palette: ["#060a06", "#57ff8a"],
+    speed: 0.8,
+    noiseScale: 5.0,
+    bloomIntensity: 0.9,
+    bayerSize: 4,
+    ditherAmount: 1.0,
+    grainIntensity: 0.3,
+    gradientDistortion: 0.4,
+  },
+  Braise: {
+    palette: ["#14060a", "#7a1f0a", "#ff7a1a", "#ffe6a0"],
+    speed: 1.2,
+    noiseScale: 2.5,
+    bloomIntensity: 0.8,
+    bayerSize: 8,
+    ditherAmount: 0.75,
+    grainIntensity: 0.35,
+    gradientDistortion: 1.1,
+  },
+  "Nuit froide": {
+    palette: ["#05070f", "#12203f", "#2f5d8a", "#7fb2c9", "#dfeef2"],
+    speed: 0.6,
+    noiseScale: 6.0,
+    bloomIntensity: 0.5,
+    bayerSize: 16,
+    ditherAmount: 0.65,
+    grainIntensity: 0.2,
+    gradientDistortion: 0.8,
+  },
+  Papier: {
+    palette: ["#3a3428", "#b8a98a", "#f2ead8"],
+    speed: 0.5,
+    noiseScale: 1.8,
+    bloomIntensity: 0.15,
+    bayerSize: 8,
+    ditherAmount: 0.9,
+    grainIntensity: 0.45,
+    gradientDistortion: 0.2,
+  },
+  Aurore: {
+    palette: ["#0b0620", "#2a1a5e", "#7b2b6b", "#e0525e", "#ffb86b", "#f4f4c0"],
+    speed: 1.0,
+    noiseScale: 3.2,
+    bloomIntensity: 0.7,
+    bayerSize: 8,
+    ditherAmount: 0.8,
+    grainIntensity: 0.22,
+    gradientDistortion: 1.4,
+  },
+};
+
+function clampNumber(value, min, max, fallback) {
+  const n = typeof value === "number" ? value : Number.parseFloat(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+// Taille de Bayer ramenée à la plus proche valeur de BAYER_SIZES (égalité → la plus petite).
+function snapBayerSize(value, fallback) {
+  const n = typeof value === "number" ? value : Number.parseFloat(value);
+  if (!Number.isFinite(n)) return fallback;
+  let best = BAYER_SIZES[0];
+  for (const size of BAYER_SIZES) {
+    if (Math.abs(size - n) < Math.abs(best - n)) best = size;
+  }
+  return best;
+}
+
+// Palette : 2 à 6 couleurs #rrggbb (minuscules), entrées invalides ignorées.
+function clampPalette(value, fallback = DEFAULT_PALETTE) {
+  const list = Array.isArray(value) ? value : [];
+  const out = [];
+  for (const entry of list) {
+    if (typeof entry !== "string") continue;
+    const hex = entry.trim();
+    if (!HEX_RE.test(hex)) continue;
+    out.push(hex.toLowerCase());
+    if (out.length === 6) break;
+  }
+  if (out.length < 2) return [...fallback];
+  return out;
+}
+
+// Retourne un objet complet à 8 clés, sans muter l'entrée.
+export function clampParams(p = {}) {
+  const src = p && typeof p === "object" ? p : {};
+  const out = {};
+  for (const [key, schema] of Object.entries(PARAM_SCHEMA)) {
+    const raw = src[key];
+    if (schema.type === "palette") {
+      out[key] = clampPalette(raw);
+    } else if (key === "bayerSize") {
+      out[key] = snapBayerSize(raw, schema.default);
+    } else {
+      out[key] = clampNumber(raw, schema.min, schema.max, schema.default);
+    }
+  }
+  return out;
+}
