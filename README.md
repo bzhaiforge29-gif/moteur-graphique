@@ -43,7 +43,9 @@ Les réglages sont soit enregistrés dans `localStorage` sous la clé `moteur-gr
 
 ## Mode ASCII
 
-En `renderMode: "ascii"`, le rendu devient une grille de caractères monospace tirée de la rampe ` .:-=+*#%@` (`src/ascii.js`) : une passe « cellule » lit `t` après bloom dans une petite cible `cols × rows` (un texel par cellule, `readPixels` de quelques dizaines de Ko), puis chaque glyphe est tracé sur un overlay canvas 2D au-dessus du canvas WebGL, coloré par `mapPalette(t, palette)` sur le fond `palette[0]`. La grille est déduite de la taille CSS du canvas, de `asciiSize` et du DPR (l'avance est mesurée par `measureText`, plafond 60 000 cellules), le jitter Bayer de cellule est piloté par `ditherAmount` et `bayerSize`, et la cadence de l'overlay est adaptative (50–500 ms). Le canvas WebGL continue de tourner : c'est lui qui fournit `t`. L'export PNG et l'export WebM en mode ASCII composent le fond et l'overlay. En mode `dither`, l'overlay est masqué et le rendu reste strictement celui de la v1.
+En `renderMode: "ascii"`, le rendu devient une grille de caractères monospace tirée de la rampe ` .:-=+*#%@` (`src/ascii.js`) : une passe « cellule » lit `t` après bloom dans une petite cible `cols × rows` (un texel par cellule), puis chaque glyphe est tracé sur un overlay canvas 2D opaque au-dessus du canvas WebGL, coloré par `mapPalette(t, palette)` sur le fond `palette[0]`. La grille est déduite de la taille CSS du canvas, de `asciiSize` et du DPR (l'avance est mesurée par `measureText`, plafond 60 000 cellules), le jitter Bayer de cellule est piloté par `ditherAmount` et `bayerSize`, et la cadence de l'overlay est adaptative (50–500 ms). L'export PNG et l'export WebM en mode ASCII composent le fond et l'overlay. En mode `dither`, l'overlay est masqué et le rendu reste strictement celui de la v1.
+
+Optimisation du mode ASCII (v2.0.1) : l'overlay étant opaque, la passe finale plein écran n'est pas exécutée en ASCII et scène + bloom + passe « cellule » ne tournent qu'à la cadence adaptative (un tick complet par intervalle, la boucle `requestAnimationFrame` ne fait que l'horloge entre deux ticks). La lecture de la cible « cellule » passe par un PBO asynchrone et une barrière GPU (`fenceSync` / `clientWaitSync` en scrutation, WebGL2 interdisant les attentes bloquantes) : le thread CPU n'attend jamais le GPU, une barrière non signalée sert de contre-pression (un seul tick en vol), et les changements de mode, de réglage, de grille ou l'export PNG passent par une lecture synchrone immédiate. Le tracé regroupe les cellules par (glyphe, octet `t`) — un `fillStyle` par seau, un `fillText` par cellule — avec une table de 256 couleurs par palette, une table de seuils de Bayer précalculée par grille et des tampons réutilisés : aucun `mapPalette`, aucun formatage de chaîne et aucune allocation par frame. Le résultat visible est identique à l'octet près (mêmes glyphes, mêmes couleurs).
 
 ## Presets
 
@@ -98,7 +100,7 @@ HTML + ES modules natifs, aucun bundler, aucune dépendance. Le rendu se fait en
 | ② bright-pass | FBO ½ résolution | `max(t − 0,60, 0) · smoothstep(0,55, 0,65, t)` |
 | ③–⑥ flou | FBO ½ résolution, ping-pong | gaussien séparable 9 prises (σ = 2,5), H puis V, 2 itérations |
 | ⑦ finale | canvas | `t′ = t + bloomIntensity · bloom`, dithering de Bayer sur l'index (`bayerSize`, `ditherAmount`), palette, encodage gamma 2.2, grain (`grainIntensity`) |
-| ⑧ cellule (ASCII) | FBO `cols × rows` | `t′ = t + bloomIntensity · bloom` au centre de chaque cellule ; lu par `readPixels` et tracé en glyphes sur l'overlay 2D |
+| ⑧ cellule (ASCII) | FBO `cols × rows` | `t′ = t + bloomIntensity · bloom` au centre de chaque cellule ; lu par PBO asynchrone (chemin synchrone pour les ticks forcés) et tracé en glyphes sur l'overlay 2D ; pas de passe ⑦ dans ce mode |
 
 Le temps scène est accumulé (`T += dt · speed`), donc le mouvement est indépendant du framerate. Le `DPR` est plafonné à 2 et les cibles sont recréées à chaque changement de taille du canvas (`ResizeObserver` + `resize`).
 
@@ -114,7 +116,7 @@ styles.css        thème sombre, drawer mobile sous 720 px, overlay ASCII au-des
 src/params.js     PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, RENDER_MODES, DEFAULT_PARAMS, PRESETS, clampParams, rotationRadians, symmetryIndex
 src/bayer.js      makeBayerMatrix(size), bayerAt(matrix, size, x, y), ditherIndex(...)
 src/palette.js    hexToRgb, rgbToHex, mapPalette(t, palette)
-src/ascii.js      ASCII_RAMP, asciiGlyph/asciiGlyphIndex, asciiGrid, asciiColorCss, asciiBackground, asciiFrameInterval
+src/ascii.js      ASCII_RAMP, asciiGlyph/asciiGlyphIndex/asciiGlyphIndexByte, asciiGrid, asciiColorCss/asciiColorTable, asciiCellKey, asciiThresholdTable, asciiBackground, asciiFrameInterval
 src/shaders.js    vertex shader plein écran + 5 shaders de passe (scène, bright, flou, finale, cellule ASCII)
 src/engine.js     Engine(canvas, params, { overlay }) : WebGL2, cibles FBO, resize DPR ≤ 2, boucle rAF, overlay ASCII, exportPNG()
 src/recorder.js   MediaRecorder (captureStream 30 i/s), choix du type MIME, composite ASCII, nom de fichier WebM

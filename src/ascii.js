@@ -4,7 +4,7 @@
 // adaptative et couleur du glyphe (réutilise mapPalette de palette.js).
 // Le tracé (fillText sur l'overlay 2D) reste dans engine.js.
 
-import { ditherIndex } from "./bayer.js";
+import { bayerAt, ditherIndex } from "./bayer.js";
 import { mapPalette } from "./palette.js";
 
 // 10 glyphes, index 0 = vide (on ne trace rien : ~25 % de gain) ; du plus sombre au plus clair.
@@ -54,6 +54,59 @@ export function asciiGlyph(t, threshold, ditherAmount, ramp = ASCII_RAMP) {
 export function asciiColorCss(t, palette) {
   const [r, g, b] = mapPalette(t, palette);
   return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+}
+
+// Niveaux de t lus dans la cible « cellule » : un octet (RGBA8) par cellule.
+export const ASCII_COLOR_LEVELS = 256;
+
+// Table de couleurs précalculée : les 256 niveaux d'octet lus dans la passe cellule →
+// chaîne CSS. Une passe cellule ne produit que 256 valeurs de t distinctes, donc la
+// table remplace un mapPalette + une concaténation de chaîne par cellule par une
+// simple lecture de tableau (une table par palette, pas par frame).
+export function asciiColorTable(palette) {
+  const table = new Array(ASCII_COLOR_LEVELS);
+  for (let k = 0; k < ASCII_COLOR_LEVELS; k++) table[k] = asciiColorCss(k / 255, palette);
+  return table;
+}
+
+// Index de glyphe pour un octet t (0..255) : exactement asciiGlyphIndex(k / 255, …)
+// sans conversion préalable — mêmes flottants, même ordre d'opérations que
+// ditherIndex, donc résultat bit à bit identique (voir tests/ascii.test.js).
+export function asciiGlyphIndexByte(tByte, threshold, ditherAmount, ramp = ASCII_RAMP) {
+  const length = typeof ramp === "string" ? ramp.length : Math.max(1, Math.trunc(ramp) || 1);
+  if (length === 1) return 0;
+  const tt = Math.min(1, Math.max(0, Number.isFinite(tByte) ? tByte / 255 : 0));
+  const B = Number.isFinite(threshold) ? threshold : 0.5;
+  const amount = Math.min(1, Math.max(0, Number.isFinite(ditherAmount) ? ditherAmount : 0));
+  const raw = Math.floor(tt * (length - 1) + (B - 0.5) * amount);
+  return Math.min(length - 1, Math.max(0, raw));
+}
+
+// Seaux du tracé regroupé : une clé (glyphe, octet t) par cellule non vide.
+export const ASCII_BUCKET_COUNT = ASCII_RAMP.length * ASCII_COLOR_LEVELS;
+
+export function asciiCellKey(glyphIndex, tByte) {
+  return (glyphIndex << 8) | (tByte & 255);
+}
+
+// Seuils de Bayer de la grille, précalculés une fois pour toutes dans l'ordre de
+// balayage du tracé (rangée écran j puis colonne) : profondeur cols × rows, valeur
+// strictement identique à bayerAt(matrix, bayerSize, col, j) (Float64, aucun arrondi).
+export function asciiThresholdTable(matrix, bayerSize, cols, rows) {
+  const n = Number.isInteger(bayerSize) && bayerSize > 0 ? bayerSize : matrix ? matrix.length : 1;
+  const cols_ = Math.max(0, Math.trunc(cols) || 0);
+  const rows_ = Math.max(0, Math.trunc(rows) || 0);
+  const base = new Float64Array(n * n);
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) base[y * n + x] = bayerAt(matrix, n, x, y);
+  }
+  const out = new Float64Array(cols_ * rows_);
+  for (let j = 0; j < rows_; j++) {
+    const rowOff = (j % n) * n;
+    const off = j * cols_;
+    for (let col = 0; col < cols_; col++) out[off + col] = base[rowOff + (col % n)];
+  }
+  return out;
 }
 
 // Fond de la vue ASCII : arrêt le plus sombre de la palette.

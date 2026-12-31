@@ -8,11 +8,17 @@ import {
   ASCII_FONT_STACK,
   ASCII_INTERVAL_MIN,
   ASCII_INTERVAL_MAX,
+  ASCII_COLOR_LEVELS,
+  ASCII_BUCKET_COUNT,
   asciiFrameInterval,
   asciiFont,
   asciiGlyphIndex,
+  asciiGlyphIndexByte,
   asciiGlyph,
   asciiColorCss,
+  asciiColorTable,
+  asciiCellKey,
+  asciiThresholdTable,
   asciiBackground,
   asciiCellOffset,
   asciiGrid,
@@ -127,6 +133,91 @@ test("asciiColorCss : couleur du glyphe = mapPalette(t, palette) en rgb()", () =
     );
   }
   assert.match(asciiColorCss(0.3, DEFAULT_PARAMS.palette), /^rgb\(\d{1,3},\d{1,3},\d{1,3}\)$/);
+});
+
+test("asciiColorTable : les 256 niveaux de l'octet t → même couleur que asciiColorCss", () => {
+  assert.equal(ASCII_COLOR_LEVELS, 256);
+  for (const palette of [["#000000", "#ffffff"], DEFAULT_PARAMS.palette, ["#0a0a0a", "#ff2a6d", "#f9f871"]]) {
+    const table = asciiColorTable(palette);
+    assert.equal(table.length, 256);
+    for (let k = 0; k < 256; k++) {
+      assert.equal(table[k], asciiColorCss(k / 255, palette), `palette ${palette[0]} k=${k}`);
+    }
+    assert.match(table[128], /^rgb\(\d{1,3},\d{1,3},\d{1,3}\)$/);
+  }
+  // Table dédiée au tracé : aucune valeur partagée entre deux tables (palette différente).
+  assert.notEqual(
+    asciiColorTable(["#000000", "#ffffff"])[100],
+    asciiColorTable(["#000000", "#ff0000"])[100],
+  );
+  assert.throws(() => asciiColorTable([]), TypeError, "palette vide refusée (comme mapPalette)");
+});
+
+test("asciiGlyphIndexByte : identique bit à bit à asciiGlyphIndex(k/255, …)", () => {
+  const matrix = makeBayerMatrix(8);
+  for (let k = 0; k < 256; k++) {
+    for (const amount of [0, 0.35, 0.7, 1]) {
+      for (const B of [0.01, 0.5, 0.99]) {
+        assert.equal(
+          asciiGlyphIndexByte(k, B, amount),
+          asciiGlyphIndex(k / 255, B, amount),
+          `k=${k} B=${B} amount=${amount}`,
+        );
+      }
+    }
+    // Même chose avec les seuils réels de la matrice de Bayer.
+    const B = bayerAt(matrix, 8, k % 8, (k * 5) % 8);
+    assert.equal(asciiGlyphIndexByte(k, B, 0.6), asciiGlyphIndex(k / 255, B, 0.6));
+  }
+  // Bornes et entrées dégénérées.
+  assert.equal(asciiGlyphIndexByte(0, 0.5, 0), 0);
+  assert.equal(asciiGlyphIndexByte(255, 0.5, 0), 9);
+  assert.equal(asciiGlyphIndexByte(-40, 0.5, 0.7), 0, "octet hors bornes écrêté");
+  assert.equal(asciiGlyphIndexByte(999, 0.5, 0.7), 9);
+  assert.equal(asciiGlyphIndexByte(NaN, 0.5, 0.7), 0);
+  assert.equal(asciiGlyphIndexByte(128, NaN, NaN), asciiGlyphIndexByte(128, 0.5, 0), "seuil/amplitude non finis → défauts");
+  assert.equal(asciiGlyphIndexByte(255, 0.5, 0, "ab"), 1, "rampe personnalisée");
+  assert.equal(asciiGlyphIndexByte(254, 0.5, 0, "ab"), 0, "254/255 < 1 → premier glyphe");
+  assert.equal(asciiGlyphIndexByte(250, 0.5, 0, 1), 0, "rampe d'un seul glyphe");
+});
+
+test("asciiCellKey / ASCII_BUCKET_COUNT : une clé (glyphe, octet) par seau", () => {
+  assert.equal(ASCII_BUCKET_COUNT, ASCII_RAMP.length * ASCII_COLOR_LEVELS);
+  assert.equal(ASCII_BUCKET_COUNT, 2560);
+  const seen = new Set();
+  for (let i = 1; i < ASCII_RAMP.length; i++) {
+    for (const k of [0, 1, 127, 255]) {
+      const key = asciiCellKey(i, k);
+      assert.ok(Number.isInteger(key) && key >= 256 && key < ASCII_BUCKET_COUNT);
+      assert.equal(key >> 8, i, "glyphe retrouvé par décalage");
+      assert.equal(key & 255, k, "octet retrouvé par masque");
+      assert.ok(!seen.has(key));
+      seen.add(key);
+    }
+  }
+  assert.equal(asciiCellKey(3, 255), asciiCellKey(3, 255), "déterministe");
+  assert.equal(asciiCellKey(9, 256), asciiCellKey(9, 0), "octet ramené sur 8 bits");
+});
+
+test("asciiThresholdTable : valeurs identiques à bayerAt, dans l'ordre de balayage du tracé", () => {
+  const cols = 37;
+  const rows = 11;
+  for (const size of [2, 4, 8, 16]) {
+    const matrix = makeBayerMatrix(size);
+    const table = asciiThresholdTable(matrix, size, cols, rows);
+    assert.ok(table instanceof Float64Array, "Float64 : aucun arrondi sur les seuils");
+    assert.equal(table.length, cols * rows);
+    for (let j = 0; j < rows; j++) {
+      for (let col = 0; col < cols; col++) {
+        assert.equal(table[j * cols + col], bayerAt(matrix, size, col, j), `size=${size} (${col},${j})`);
+      }
+    }
+  }
+  // Taille omise → déduite de la matrice ; grille dégénérée → table vide.
+  const m4 = makeBayerMatrix(4);
+  assert.equal(asciiThresholdTable(m4, undefined, 4, 2)[5], bayerAt(m4, 4, 1, 1));
+  assert.equal(asciiThresholdTable(m4, 4, 0, 10).length, 0);
+  assert.equal(asciiThresholdTable(m4, 4, 10, 0).length, 0);
 });
 
 test("asciiBackground : arrêt le plus sombre de la palette, repli #000000", () => {
@@ -269,19 +360,18 @@ test("ascii.js : module pur (aucun accès DOM) et réutilisation de bayer.js / p
 });
 
 test("engine.js : overlay ASCII au-dessus du canvas, cadence adaptative, mode dither intact", () => {
-  // Le rendu WebGL continue de tourner en ASCII : c'est lui qui fournit t.
+  // Le rendu WebGL fournit t ; la passe ASCII est appelée depuis render().
   assert.ok(engineSrc.includes("this._drawAscii(T, tg, forceAscii)"), "passe ASCII appelée dans render()");
   assert.ok(engineSrc.includes('if (p.renderMode === "ascii")'), "branche conditionnée par renderMode");
   assert.ok(engineSrc.includes("this._ensureCellTarget(grid.cols, grid.rows)"), "cible cols×rows");
   assert.ok(engineSrc.includes("this.ctx2d"), "tracé sur le contexte 2D de l'overlay");
-  assert.ok(engineSrc.includes("asciiFrameInterval(grid.cells)"), "cadence adaptative");
+  assert.ok(engineSrc.includes("asciiFrameInterval(grid.cells)"), "cadence adaptative conservée");
   assert.ok(engineSrc.includes("ctx.measureText(\"M\").width"), "avance mesurée une fois par taille");
   assert.ok(engineSrc.includes("ctx.setTransform(dpr, 0, 0, dpr, 0, 0)"), "tracé en px CSS");
   assert.ok(engineSrc.includes('ctx.textAlign = "center"'), "glyphe centré dans la cellule");
   assert.ok(engineSrc.includes('ctx.textBaseline = "middle"'));
   assert.ok(engineSrc.includes("ctx.fillRect(0, 0, this.cssWidth, this.cssHeight)"), "fond rempli avant les glyphes");
-  assert.ok(engineSrc.includes("asciiBackground(palette)"), "fond = couleur la plus sombre");
-  assert.ok(engineSrc.includes("asciiColorCss(t, palette)"), "glyphe coloré via mapPalette");
+  assert.ok(engineSrc.includes("asciiBackground(p.palette)"), "fond = couleur la plus sombre");
   assert.ok(engineSrc.includes("if (i === 0) continue;"), "cellule vide non tracée");
   // Export PNG ASCII : composite fond + overlay dans un canvas temporaire.
   assert.ok(engineSrc.includes("ctx.drawImage(this.overlay, 0, 0)"), "composite de l'overlay");
@@ -290,4 +380,43 @@ test("engine.js : overlay ASCII au-dessus du canvas, cadence adaptative, mode di
   assert.ok(engineSrc.includes("this.overlay.hidden = true"), "overlay masqué en dither");
   assert.ok(engineSrc.includes("const CELL_UNIFORMS"), "uniforms de la passe cellule");
   assert.ok(!engineSrc.includes("preserveDrawingBuffer: true"), "pas de preserveDrawingBuffer");
+
+  // ——— Optimisations v2.0.1 ———————————————————————————————————————————————
+  // 1. En ASCII, sortie immédiate de render() avant le pipeline dither : ni passe
+  //    finale plein écran, ni scène+bloom à 60 i/s.
+  const asciiBranch = engineSrc.slice(
+    engineSrc.indexOf('if (p.renderMode === "ascii") {'),
+    engineSrc.indexOf("// Mode dither : overlay masqué"),
+  );
+  assert.ok(asciiBranch.includes("this._drawAscii(T, tg, forceAscii)"), "la branche ASCII appelle le tick");
+  assert.ok(asciiBranch.trimEnd().endsWith("return;\n    }".trimEnd()) || asciiBranch.includes("return;"), "la branche ASCII sort avant le pipeline");
+  assert.ok(!asciiBranch.includes("programs.final"), "aucune passe finale en mode ASCII");
+  assert.ok(!asciiBranch.includes("gl.drawArrays"), "aucune passe GPU hors du tick ASCII");
+  assert.ok(engineSrc.includes("const renderBlur = p.blurEnabled === true && p.renderMode !== \"ascii\" && p.blurAmount > 0;"), "flou WebGL toujours sauté en ASCII");
+  // 2. Le tick complet (scène + bloom + cellule) est throttlé par la cadence adaptative.
+  assert.ok(engineSrc.includes("if (!force && now - this._asciiIssued < this._asciiInterval) return;"), "throttle du tick");
+  assert.ok(engineSrc.includes("_runAsciiTick(T, tg)"), "tick GPU dédié (scène + bloom + cellule)");
+  const tickBody = engineSrc.slice(engineSrc.indexOf("_runAsciiTick(T, tg) {"), engineSrc.indexOf("_readCellSync(grid) {"));
+  assert.ok(tickBody.includes("this._renderScenePass(T, tg, count)"), "scène dans le tick");
+  assert.ok(tickBody.includes("this._renderBloomPasses(tg)"), "bloom dans le tick");
+  assert.ok(tickBody.includes("programs.cell"), "passe cellule dans le tick");
+  assert.ok(!tickBody.includes("programs.final"), "pas de passe finale dans le tick");
+  // 3. Coût par cellule : tables précalculées, aucune couleur calculée par cellule.
+  assert.ok(engineSrc.includes("this._colorTable = asciiColorTable(palette)"), "table de couleurs 256 niveaux par palette");
+  assert.ok(engineSrc.includes("asciiThresholdTable(this.bayerMatrix, size, grid.cols, grid.rows)"), "seuils de Bayer précalculés");
+  assert.ok(engineSrc.includes("asciiGlyphIndexByte(k, thresh[rowOff + col], amount)"), "index par octet, sans conversion");
+  assert.ok(engineSrc.includes("ctx.fillStyle = colorTable[b & 255];"), "un fillStyle par seau, pas par cellule");
+  assert.ok(!engineSrc.includes("asciiColorCss"), "plus de mapPalette/concaténation par cellule");
+  assert.ok(!engineSrc.includes("asciiCellOffset"), "offsets calculés par rangée");
+  // 4. Lecture asynchrone (PBO + barrière) avec contre-pression, repli synchrone.
+  assert.ok(engineSrc.includes("gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)"), "barrière GPU");
+  assert.ok(engineSrc.includes("gl.clientWaitSync(this._pboFence, 0, 0)"), "scrutation sans attente de la barrière");
+  assert.ok(engineSrc.includes("gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this._cellPixels)"), "lecture du PBO");
+  assert.ok(engineSrc.includes("this._readPending = true;"), "un seul tick en vol (contre-pression)");
+  assert.ok(engineSrc.includes("this._readCellSync(grid)"), "repli synchrone (force, grille, réglage, export)");
+  assert.ok(engineSrc.includes("this._asciiDirty = true;"), "tracé immédiat après changement de réglage");
+  // 5. Zéro allocation par frame : tampons réutilisés, plus de clé de grille en chaîne.
+  assert.ok(engineSrc.includes("this._asciiKeys = new Int32Array(cells)"), "tampons du tracé réutilisés");
+  assert.ok(engineSrc.includes("_gridMatches()"), "comparaison de grille sans chaîne");
+  assert.ok(!engineSrc.includes("const key = `${this.cssWidth}"), "plus de clé de grille allouée par frame");
 });
