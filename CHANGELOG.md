@@ -14,7 +14,7 @@ Format inspiré de [Keep a Changelog](https://keepachangelog.com/fr/1.0.0/) ; ve
 
 - **Mode ASCII optimisé** (`src/ascii.js`, `src/engine.js`) — mesuré sous Chrome headless + SwiftShader, 1440 × 900, `renderMode` `ascii`, `asciiSize` 10, grille 288 × 90 = 25 920 cellules :
   - temps de tracé CPU par frame : **309 → 29 ms (×10,6)** ;
-  - boucle `requestAnimationFrame` : **3,05 → 11,3 i/s**, **319 → 9 ms par frame** ;
+  - boucle `requestAnimationFrame` : **3,05 → 11,3 i/s**, **319 → 88 ms par frame** ;
   - part 2D + JS d'un tick forcé : 79,5 → 44,1 ms (×1,8) ; tick forcé complet : 310 → 238 ms (×1,3, le reste étant la rasterisation logicielle de la scène et du bloom, inchangée).
   - Passe finale plein écran supprimée en mode ASCII (l'overlay opaque la masque) ; tick complet throttlé sur la cadence adaptative ; lecture de la cible « cellule » par PBO asynchrone + barrière GPU en scrutation (contre-pression à un tick en vol, chemin synchrone conservé pour mode, réglage, grille et export PNG) ; tracé groupé par (glyphe, octet `t`) avec table de 256 couleurs par palette et seuils de Bayer précalculés ; tampons réutilisés.
   - Sortie **identique à l'octet près** : empreintes SHA-256 des captures `dither`, `ascii` et `ascii` flouté inchangées avant/après.

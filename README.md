@@ -13,7 +13,7 @@ Moteur génératif WebGL2 : champ de gradient animé et bruit fBm, palette multi
 
 - **Stop rotation** (`stopRotation`, interrupteur) : fige la rotation automatique du champ (`0,6 · dt · speed` rad/s). La phase est tenue par le moteur et reprend exactement où elle s'était arrêtée au dégel, sans saut.
 - **Flou du rendu** (`blurEnabled`, `blurAmount`, `blurOpacity`) : interrupteur « Flou », **désactivé par défaut**, plus deux curseurs « Intensité du flou » (portée 26 px CSS en mode `dither`, 6 prises par côté pour un pas sous-pixel ; rayon 10 px CSS en mode `ascii`) et « Transparence du flou » (mélange `mix(net, flou, blurOpacity)`, 0 = image nette). En mode `dither`, la passe finale écrit dans une cible nette, un flou gaussien séparable RGB la copie, puis la composition pose le flou par-dessus le canvas ; en mode `ascii`, le même flou est appliqué à l'overlay 2D (`ctx.filter`). Sans `blurEnabled`, aucune passe n'est exécutée et aucune cible n'est allouée : le chemin reste celui de la v2.0.0.
-- **Mode ASCII optimisé** : temps de tracé CPU par frame 309 → 29 ms (×10,6), boucle 3,05 → 11,3 i/s et 319 → 9 ms par frame sur la grille de 288 × 90 cellules (25 920 cellules), mesuré sous Chrome headless + SwiftShader en 1440 × 900 ; sortie identique à l'octet près. Détail dans la section [Mode ASCII](#mode-ascii).
+- **Mode ASCII optimisé** : temps de tracé CPU par frame 309 → 29 ms (×10,6), boucle 3,05 → 11,3 i/s et 319 → 88 ms par frame sur la grille de 288 × 90 cellules (25 920 cellules), mesuré sous Chrome headless + SwiftShader en 1440 × 900 ; sortie identique à l'octet près. Détail dans la section [Mode ASCII](#mode-ascii).
 
 ## Nouveautés v2
 
@@ -62,7 +62,7 @@ Mesures (Chrome headless + SwiftShader, 1440 × 900, mode `ascii`, `asciiSize` 1
 | Indicateur | Avant | Après | Gain |
 |---|---|---|---|
 | Tracé CPU par frame | 309 ms | 29 ms | ×10,6 |
-| Boucle `requestAnimationFrame` | 3,05 i/s (319 ms/frame) | 11,3 i/s (9 ms/frame) | ×3,7 |
+| Boucle `requestAnimationFrame` | 3,05 i/s (319 ms/frame) | 11,3 i/s (88 ms/frame) | ×3,7 |
 | Part 2D + JS d'un tick forcé | 79,5 ms | 44,1 ms | ×1,8 |
 | Tick forcé complet | 310 ms | 238 ms | ×1,3 |
 
