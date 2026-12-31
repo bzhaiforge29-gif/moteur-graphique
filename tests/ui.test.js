@@ -47,7 +47,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-test("UI_LABELS : libellés français exacts pour les 13 paramètres", () => {
+test("UI_LABELS : libellés français exacts pour les 17 paramètres", () => {
   assert.deepEqual(UI_LABELS, {
     palette: "Couleurs de la palette",
     speed: "Vitesse du mouvement",
@@ -59,24 +59,38 @@ test("UI_LABELS : libellés français exacts pour les 13 paramètres", () => {
     gradientDistortion: "Déformation des gradients",
     zoom: "Zoom",
     rotation: "Rotation",
+    stopRotation: "Stop rotation",
     symmetry: "Symétrie",
     renderMode: "Mode de rendu",
     asciiSize: "Taille ASCII",
+    blurEnabled: "Flou",
+    blurAmount: "Intensité du flou",
+    blurOpacity: "Transparence du flou",
   });
   assert.deepEqual(Object.keys(UI_LABELS).sort(), Object.keys(PARAM_SCHEMA).sort());
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.ok(UI_LABELS[key].length > 0, key);
   }
   assert.deepEqual(
-    Object.keys(UI_LABELS).slice(-5),
-    ["zoom", "rotation", "symmetry", "renderMode", "asciiSize"],
+    Object.keys(UI_LABELS).slice(-9),
+    [
+      "zoom",
+      "rotation",
+      "stopRotation",
+      "symmetry",
+      "renderMode",
+      "asciiSize",
+      "blurEnabled",
+      "blurAmount",
+      "blurOpacity",
+    ],
     "ordre du panneau",
   );
 });
 
-test("controlId et valueId : 13 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
+test("controlId et valueId : 17 ids de contrôle uniques, préfixés par le nom du paramètre", () => {
   const ids = Object.keys(PARAM_SCHEMA).map(controlId);
-  assert.equal(new Set(ids).size, 13);
+  assert.equal(new Set(ids).size, 17);
   assert.deepEqual(ids, [
     "param-palette",
     "param-speed",
@@ -88,9 +102,13 @@ test("controlId et valueId : 13 ids de contrôle uniques, préfixés par le nom 
     "param-gradientDistortion",
     "param-zoom",
     "param-rotation",
+    "param-stopRotation",
     "param-symmetry",
     "param-renderMode",
     "param-asciiSize",
+    "param-blurEnabled",
+    "param-blurAmount",
+    "param-blurOpacity",
   ]);
   for (const key of Object.keys(PARAM_SCHEMA)) {
     assert.match(controlId(key), /^param-[a-zA-Z]+$/);
@@ -125,6 +143,15 @@ test("formatValue : décimales alignées sur le pas du schéma", () => {
   assert.equal(formatValue("asciiSize", NaN), "10");
   assert.equal(formatValue("renderMode", "ascii"), "ascii");
   assert.equal(formatValue("renderMode", "dither"), "dither");
+  // v2.0.1 : sliders du flou (pas 0.01) → 2 décimales ; toggles rendus tels quels.
+  assert.equal(formatValue("blurAmount", 0.5), "0.50");
+  assert.equal(formatValue("blurAmount", 0), "0.00");
+  assert.equal(formatValue("blurAmount", 1), "1.00");
+  assert.equal(formatValue("blurAmount", NaN), "0.50");
+  assert.equal(formatValue("blurOpacity", 0.35), "0.35");
+  assert.equal(formatValue("blurOpacity", NaN), "0.50");
+  assert.equal(formatValue("blurEnabled", true), "true");
+  assert.equal(formatValue("stopRotation", false), "false");
 });
 
 test("exportFilename : motif moteur-graphique-<horodatage>.png", () => {
@@ -149,9 +176,13 @@ test("localStorage : sauvegarde, relecture, valeurs invalides et absence de stoc
     gradientDistortion: 1.75,
     zoom: 2.35,
     rotation: 300,
+    stopRotation: true,
     symmetry: "quatre",
     renderMode: "ascii",
     asciiSize: 14,
+    blurEnabled: true,
+    blurAmount: 0.8,
+    blurOpacity: 0.35,
   };
   assert.equal(saveStoredParams(storage, custom), true);
   assert.equal(storage.getItem(STORAGE_KEY), JSON.stringify(clampParams(custom)));
@@ -160,6 +191,10 @@ test("localStorage : sauvegarde, relecture, valeurs invalides et absence de stoc
   assert.equal(loadStoredParams(storage).zoom, 2.35);
   assert.equal(loadStoredParams(storage).renderMode, "ascii", "mode d'affichage persisté");
   assert.equal(loadStoredParams(storage).asciiSize, 14, "taille ASCII persistée");
+  assert.equal(loadStoredParams(storage).stopRotation, true, "Stop rotation persisté");
+  assert.equal(loadStoredParams(storage).blurEnabled, true, "flou persisté");
+  assert.equal(loadStoredParams(storage).blurAmount, 0.8);
+  assert.equal(loadStoredParams(storage).blurOpacity, 0.35);
 
   // Réglages v1 enregistrés (8 clés, sans zoom/rotation/symmetry) : complétés par les défauts,
   // ce qui rend un état v2 valide sans perdre les réglages du visiteur.
@@ -232,7 +267,7 @@ test("randomParams : cohérent, dans les bornes, idempotent sur clampParams", ()
     assert.ok(p.palette.length >= 3 && p.palette.length <= 5, `seed ${seed} : ${p.palette.length} arrêts`);
     for (const hex of p.palette) assert.match(hex, HEX_RE, `seed ${seed} : ${hex}`);
     assert.ok(BAYER_SIZES.includes(p.bayerSize), `seed ${seed} : bayerSize`);
-    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion", "zoom", "rotation", "asciiSize"]) {
+    for (const key of ["speed", "noiseScale", "bloomIntensity", "ditherAmount", "grainIntensity", "gradientDistortion", "zoom", "rotation", "asciiSize", "blurAmount", "blurOpacity"]) {
       const { min, max } = PARAM_SCHEMA[key];
       assert.ok(p[key] >= min && p[key] <= max, `seed ${seed}.${key} = ${p[key]}`);
     }
@@ -241,6 +276,11 @@ test("randomParams : cohérent, dans les bornes, idempotent sur clampParams", ()
     assert.equal(p.asciiSize, Math.trunc(p.asciiSize), `seed ${seed} : asciiSize entier (pas 1 px)`);
     assert.ok(p.asciiSize >= 8 && p.asciiSize <= 16, `seed ${seed} : asciiSize ${p.asciiSize} dans 8..16`);
     assert.equal(p.rotation, Math.trunc(p.rotation), `seed ${seed} : rotation entière (pas 1°)`);
+    // v2.0.1 : les toggles ne sont jamais tirés (false) ; les sliders du flou le sont.
+    assert.equal(p.stopRotation, false, `seed ${seed} : Stop rotation non tiré`);
+    assert.equal(p.blurEnabled, false, `seed ${seed} : flou non tiré`);
+    assert.ok(p.blurAmount >= 0.2 && p.blurAmount <= 0.9, `seed ${seed} : blurAmount ${p.blurAmount} dans 0.2..0.9`);
+    assert.ok(p.blurOpacity >= 0.2 && p.blurOpacity <= 0.9, `seed ${seed} : blurOpacity ${p.blurOpacity} dans 0.2..0.9`);
     assert.ok(Math.abs(p.zoom / 0.05 - Math.round(p.zoom / 0.05)) < 1e-9, `seed ${seed} : zoom multiple de 0.05`);
     // v2 : noiseScale suit le zoom (fréquence effective = noiseScale / zoom bornée).
     assert.ok(p.noiseScale / p.zoom <= 7.001, `seed ${seed} : noiseScale/zoom ≤ 7`);
@@ -358,4 +398,21 @@ test("panneau : contrat DOM (index.html + panel.js + styles.css)", () => {
   assert.match(engineSrc, /p\.renderMode === "ascii"/, "engine.js : branche ASCII du rendu");
   assert.match(engineSrc, /this\.overlay\.hidden = true/, "engine.js : overlay masqué en mode dither");
   assert.ok(engineSrc.includes("drawImage(this.overlay"), "engine.js : export PNG ASCII = composite overlay");
+
+  // v2.0.1 : les deux toggles (checkbox #param-<clé>, libellé cliquable) et les deux
+  // sliders du flou, désactivés (et grisés) tant que blurEnabled est faux.
+  for (const key of ["stopRotation", "blurEnabled"]) {
+    assert.equal(PARAM_SCHEMA[key].type, "toggle", `schéma ${key}`);
+  }
+  assert.ok(panelSrc.includes('type: "checkbox"'), "panel.js : input checkbox pour les toggles");
+  assert.ok(panelSrc.includes("function buildToggleField(key)"), "panel.js : constructeur de champ toggle");
+  assert.ok(panelSrc.includes("function onToggleChange(key, checked)"), "panel.js : handler de toggle");
+  assert.ok(panelSrc.includes('schema.type === "toggle"'), "panel.js : toggles ajoutés depuis PARAM_SCHEMA");
+  assert.ok(panelSrc.includes("h(\"label\", { for: id, class: \"toggle-label\" }"), "panel.js : libellé cliquable des toggles");
+  assert.ok(panelSrc.includes("function syncBlurControls()"), "panel.js : synchronisation des sliders du flou");
+  assert.ok(panelSrc.includes("entry.input.disabled = !enabled"), "panel.js : sliders du flou désactivés si blurEnabled faux");
+  assert.match(panelSrc, /for \(const key of \["blurAmount", "blurOpacity"\]\)/, "panel.js : blurAmount et blurOpacity suivent blurEnabled");
+  assert.ok(panelSrc.includes("syncBlurControls();"), "panel.js : syncBlurControls appelé (init, toggle, applyParams)");
+  assert.ok(stylesSrc.includes(".field-toggle"), "styles.css : style des toggles");
+  assert.ok(stylesSrc.includes('.field.is-disabled input[type="range"]'), "styles.css : sliders désactivés grisés");
 });

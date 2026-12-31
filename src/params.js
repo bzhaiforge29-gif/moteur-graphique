@@ -1,6 +1,7 @@
 // Modèle de paramètres du moteur : bornes, valeurs par défaut, presets, normalisation.
 // Interfaces stables : PARAM_SCHEMA, BAYER_SIZES, SYMMETRY_OPTIONS, RENDER_MODES,
-// DEFAULT_PARAMS, PRESETS, clampParams(p), rotationRadians(deg), symmetryIndex(name).
+// DEFAULT_PARAMS, PRESETS, ROTATION_SPEED, rotationPhaseStep(dt, stop),
+// clampParams(p), rotationRadians(deg), symmetryIndex(name).
 
 export const BAYER_SIZES = [2, 4, 8, 16];
 
@@ -47,6 +48,8 @@ export const PARAM_SCHEMA = {
   // ——— v2 : réglages du champ (SPEC-V2.md §0–§2) ———
   zoom: { type: "range", label: "Zoom", min: 0.5, max: 6, step: 0.05, default: 1 },
   rotation: { type: "range", label: "Rotation", min: 0, max: 360, step: 1, default: 17 },
+  // v2.0.1 : fige la rotation automatique du champ (la phase reprend au dégel, sans saut).
+  stopRotation: { type: "toggle", label: "Stop rotation", default: false },
   symmetry: {
     type: "select",
     label: "Symétrie",
@@ -61,6 +64,10 @@ export const PARAM_SCHEMA = {
     default: "dither",
   },
   asciiSize: { type: "range", label: "Taille ASCII", min: 6, max: 24, step: 1, default: 10 },
+  // ——— v2.0.1 : flou du rendu (recomposé par-dessus l'image nette) ———
+  blurEnabled: { type: "toggle", label: "Flou", default: false },
+  blurAmount: { type: "range", label: "Intensité du flou", min: 0, max: 1, step: 0.01, default: 0.5 },
+  blurOpacity: { type: "range", label: "Transparence du flou", min: 0, max: 1, step: 0.01, default: 0.5 },
 };
 
 export const DEFAULT_PARAMS = {
@@ -74,9 +81,13 @@ export const DEFAULT_PARAMS = {
   gradientDistortion: 0.5,
   zoom: 1.0,
   rotation: 17,
+  stopRotation: false,
   symmetry: "aucune",
   renderMode: "dither",
   asciiSize: 10,
+  blurEnabled: false,
+  blurAmount: 0.5,
+  blurOpacity: 0.5,
 };
 
 // 5 presets repris de la spec (ALGORITHMES.md §8, valeurs v2 SPEC-V2.md §6 :
@@ -93,9 +104,13 @@ export const PRESETS = {
     gradientDistortion: 0.4,
     zoom: 1.2,
     rotation: 0,
+    stopRotation: false,
     symmetry: "aucune",
     renderMode: "ascii",
     asciiSize: 8,
+    blurEnabled: false,
+    blurAmount: 0.5,
+    blurOpacity: 0.5,
   },
   Braise: {
     palette: ["#14060a", "#7a1f0a", "#ff7a1a", "#ffe6a0"],
@@ -108,9 +123,13 @@ export const PRESETS = {
     gradientDistortion: 1.1,
     zoom: 1.15,
     rotation: 30,
+    stopRotation: false,
     symmetry: "aucune",
     renderMode: "dither",
     asciiSize: 10,
+    blurEnabled: false,
+    blurAmount: 0.5,
+    blurOpacity: 0.5,
   },
   "Nuit froide": {
     palette: ["#05070f", "#12203f", "#2f5d8a", "#7fb2c9", "#dfeef2"],
@@ -123,9 +142,13 @@ export const PRESETS = {
     gradientDistortion: 0.8,
     zoom: 1.3,
     rotation: 100,
+    stopRotation: false,
     symmetry: "miroir H",
     renderMode: "dither",
     asciiSize: 10,
+    blurEnabled: false,
+    blurAmount: 0.5,
+    blurOpacity: 0.5,
   },
   Papier: {
     palette: ["#3a3428", "#b8a98a", "#f2ead8"],
@@ -138,9 +161,13 @@ export const PRESETS = {
     gradientDistortion: 0.2,
     zoom: 1,
     rotation: 17,
+    stopRotation: false,
     symmetry: "quatre",
     renderMode: "dither",
     asciiSize: 10,
+    blurEnabled: false,
+    blurAmount: 0.5,
+    blurOpacity: 0.5,
   },
   Aurore: {
     palette: ["#0b0620", "#2a1a5e", "#7b2b6b", "#e0525e", "#ffb86b", "#f4f4c0"],
@@ -153,9 +180,13 @@ export const PRESETS = {
     gradientDistortion: 1.4,
     zoom: 0.9,
     rotation: 200,
+    stopRotation: false,
     symmetry: "miroir V",
     renderMode: "dither",
     asciiSize: 10,
+    blurEnabled: false,
+    blurAmount: 0.5,
+    blurOpacity: 0.5,
   },
 };
 
@@ -196,6 +227,25 @@ function clampEnum(value, options, fallback) {
   return typeof value === "string" && options.includes(value) ? value : fallback;
 }
 
+// Toggle : seul un booléen strict est accepté, toute autre valeur → défaut du schéma.
+function clampBool(value, fallback) {
+  return typeof value === "boolean" ? value : fallback;
+}
+
+// Vitesse angulaire de la rotation automatique du champ (rad par seconde de temps
+// scène), identique au 0.6 · T de la v2.0.0 : à stopRotation = false le rendu est
+// inchangé, à stopRotation = true la phase cesse d'avancer.
+export const ROTATION_SPEED = 0.6;
+
+// Pas de phase de rotation pour un intervalle de temps scène dtScene (s) :
+// 0 quand stopRotation est vrai (la phase se fige), ROTATION_SPEED · dtScene sinon.
+export function rotationPhaseStep(dtScene, stopRotation) {
+  if (stopRotation === true) return 0;
+  const dt = typeof dtScene === "number" ? dtScene : Number.parseFloat(dtScene);
+  if (!Number.isFinite(dt) || dt <= 0) return 0;
+  return ROTATION_SPEED * dt;
+}
+
 // Degrés (params) → radians (uniform uRotation) : rotationRadians(17) ≈ 0.29671.
 export function rotationRadians(degrees = DEFAULT_PARAMS.rotation) {
   const n = typeof degrees === "number" ? degrees : Number.parseFloat(degrees);
@@ -210,7 +260,7 @@ export function symmetryIndex(name) {
   return typeof code === "number" ? code : SYMMETRY_CODES.aucune;
 }
 
-// Retourne un objet complet à 13 clés, sans muter l'entrée.
+// Retourne un objet complet à 17 clés, sans muter l'entrée.
 export function clampParams(p = {}) {
   const src = p && typeof p === "object" ? p : {};
   const out = {};
@@ -218,6 +268,8 @@ export function clampParams(p = {}) {
     const raw = src[key];
     if (schema.type === "palette") {
       out[key] = clampPalette(raw);
+    } else if (schema.type === "toggle") {
+      out[key] = clampBool(raw, schema.default);
     } else if (schema.type === "select" && typeof schema.default === "string") {
       out[key] = clampEnum(raw, schema.options, schema.default);
     } else if (key === "bayerSize") {

@@ -153,6 +153,30 @@ input[type="range"] {
   background: transparent;
 }
 
+/* ——— Toggles (v2.0.1 : « Stop rotation », « Flou ») ———————————————————— */
+
+.field-toggle { gap: 0; }
+
+.toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.field-toggle input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.toggle-label .toggle-text {
+  color: var(--text);
+  font-size: 12px;
+}
+
 select {
   width: 100%;
   min-width: 0;

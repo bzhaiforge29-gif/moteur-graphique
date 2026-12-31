@@ -8,7 +8,9 @@ import {
   RENDER_MODES,
   DEFAULT_PARAMS,
   PRESETS,
+  ROTATION_SPEED,
   clampParams,
+  rotationPhaseStep,
   rotationRadians,
   symmetryIndex,
 } from "../src/params.js";
@@ -24,13 +26,19 @@ const NUMERIC_KEYS = [
   "zoom",
   "rotation",
   "asciiSize",
+  "blurAmount",
+  "blurOpacity",
 ];
+const TOGGLE_KEYS = ["stopRotation", "blurEnabled"];
 
-test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus", () => {
+test("PARAM_SCHEMA déclare les 17 paramètres avec bornes et défauts attendus", () => {
   assert.deepEqual(Object.keys(PARAM_SCHEMA).sort(), [
     "asciiSize",
     "bayerSize",
     "bloomIntensity",
+    "blurAmount",
+    "blurEnabled",
+    "blurOpacity",
     "ditherAmount",
     "gradientDistortion",
     "grainIntensity",
@@ -39,6 +47,7 @@ test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus"
     "renderMode",
     "rotation",
     "speed",
+    "stopRotation",
     "symmetry",
     "zoom",
   ]);
@@ -52,6 +61,8 @@ test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus"
     zoom: [0.5, 6, 1],
     rotation: [0, 360, 17],
     asciiSize: [6, 24, 10],
+    blurAmount: [0, 1, 0.5],
+    blurOpacity: [0, 1, 0.5],
   };
   for (const [key, [min, max, def]] of Object.entries(expected)) {
     assert.equal(PARAM_SCHEMA[key].min, min, `${key}.min`);
@@ -64,6 +75,21 @@ test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus"
   assert.equal(PARAM_SCHEMA.asciiSize.step, 1, "taille ASCII : pas de 1 px");
   assert.equal(PARAM_SCHEMA.asciiSize.type, "range");
   assert.equal(PARAM_SCHEMA.asciiSize.label, "Taille ASCII");
+  // v2.0.1 : sliders du flou — pas de 0.01, bornés 0–1.
+  assert.equal(PARAM_SCHEMA.blurAmount.type, "range");
+  assert.equal(PARAM_SCHEMA.blurAmount.step, 0.01);
+  assert.equal(PARAM_SCHEMA.blurAmount.label, "Intensité du flou");
+  assert.equal(PARAM_SCHEMA.blurOpacity.type, "range");
+  assert.equal(PARAM_SCHEMA.blurOpacity.step, 0.01);
+  assert.equal(PARAM_SCHEMA.blurOpacity.label, "Transparence du flou");
+  // v2.0.1 : les deux toggles, désactivés par défaut.
+  for (const key of TOGGLE_KEYS) {
+    assert.equal(PARAM_SCHEMA[key].type, "toggle", `${key}.type`);
+    assert.equal(PARAM_SCHEMA[key].default, false, `${key} désactivé par défaut`);
+    assert.equal(typeof PARAM_SCHEMA[key].label, "string", `${key}.label`);
+  }
+  assert.equal(PARAM_SCHEMA.stopRotation.label, "Stop rotation");
+  assert.equal(PARAM_SCHEMA.blurEnabled.label, "Flou");
   assert.deepEqual(BAYER_SIZES, [2, 4, 8, 16]);
   assert.deepEqual(PARAM_SCHEMA.bayerSize.options, BAYER_SIZES);
   assert.equal(PARAM_SCHEMA.bayerSize.default, 8);
@@ -81,19 +107,39 @@ test("PARAM_SCHEMA déclare les 13 paramètres avec bornes et défauts attendus"
   assert.deepEqual(PARAM_SCHEMA.renderMode.options, RENDER_MODES);
   assert.equal(PARAM_SCHEMA.renderMode.default, "dither");
   assert.equal(PARAM_SCHEMA.renderMode.label, "Mode de rendu");
-  // Ordre d'affichage : les 5 clés v2 viennent en fin de schéma.
-  assert.deepEqual(Object.keys(PARAM_SCHEMA).slice(-5), ["zoom", "rotation", "symmetry", "renderMode", "asciiSize"]);
+  // Ordre d'affichage : les 5 clés v2 viennent en fin de schéma, suivies des 4 clés
+  // v2.0.1 — stopRotation juste après rotation, le flou tout à la fin.
+  const order = Object.keys(PARAM_SCHEMA);
+  assert.deepEqual(order.slice(-9), [
+    "zoom",
+    "rotation",
+    "stopRotation",
+    "symmetry",
+    "renderMode",
+    "asciiSize",
+    "blurEnabled",
+    "blurAmount",
+    "blurOpacity",
+  ]);
+  assert.equal(order.indexOf("stopRotation"), order.indexOf("rotation") + 1, "stopRotation suit rotation");
+  assert.deepEqual(order.slice(-3), ["blurEnabled", "blurAmount", "blurOpacity"], "flou en fin de panneau");
 });
 
-test("DEFAULT_PARAMS : 13 clés, palette 4 hex, bayerSize 8, mode dither", () => {
+test("DEFAULT_PARAMS : 17 clés, palette 4 hex, bayerSize 8, mode dither, flou désactivé", () => {
   assert.deepEqual(Object.keys(DEFAULT_PARAMS).sort(), Object.keys(PARAM_SCHEMA).sort());
-  assert.equal(Object.keys(DEFAULT_PARAMS).length, 13);
+  assert.equal(Object.keys(DEFAULT_PARAMS).length, 17);
   assert.equal(DEFAULT_PARAMS.palette.length, 4);
   for (const hex of DEFAULT_PARAMS.palette) assert.match(hex, HEX_RE);
   assert.equal(DEFAULT_PARAMS.bayerSize, 8);
   assert.equal(DEFAULT_PARAMS.symmetry, "aucune");
   assert.equal(DEFAULT_PARAMS.renderMode, "dither");
   assert.equal(DEFAULT_PARAMS.asciiSize, 10);
+  // v2.0.1 : défauts des 4 nouvelles clés.
+  assert.equal(DEFAULT_PARAMS.stopRotation, false);
+  assert.equal(DEFAULT_PARAMS.blurEnabled, false, "flou désactivé par défaut");
+  assert.equal(DEFAULT_PARAMS.blurAmount, 0.5);
+  assert.equal(DEFAULT_PARAMS.blurOpacity, 0.5);
+  for (const key of TOGGLE_KEYS) assert.equal(DEFAULT_PARAMS[key], PARAM_SCHEMA[key].default);
   for (const key of NUMERIC_KEYS) assert.equal(DEFAULT_PARAMS[key], PARAM_SCHEMA[key].default);
   assert.deepEqual(clampParams(DEFAULT_PARAMS), DEFAULT_PARAMS);
 });
@@ -133,6 +179,13 @@ test("PRESETS : 5 entrées complètes et déjà dans les bornes", () => {
   // « Terminal 1-bit » est la vitrine ASCII ; les autres presets restent en dither (v1).
   assert.equal(PRESETS["Terminal 1-bit"].renderMode, "ascii");
   assert.equal(PRESETS["Terminal 1-bit"].asciiSize, 8);
+  // v2.0.1 : les 4 nouvelles clés sont présentes dans les 5 presets, aux valeurs par défaut.
+  for (const name of names) {
+    assert.equal(PRESETS[name].stopRotation, false, `${name}.stopRotation`);
+    assert.equal(PRESETS[name].blurEnabled, false, `${name}.blurEnabled`);
+    assert.equal(PRESETS[name].blurAmount, 0.5, `${name}.blurAmount`);
+    assert.equal(PRESETS[name].blurOpacity, 0.5, `${name}.blurOpacity`);
+  }
   // Les 5 valeurs de symétrie autres que « aucune » sont bien représentées par les presets.
   assert.ok(new Set(names.map((n) => PRESETS[n].symmetry)).size >= 4, "presets variés en symétrie");
 });
@@ -348,4 +401,62 @@ test("clampParams : entrée partielle ou invalide, sans mutation", () => {
   assert.deepEqual(clampParams(), DEFAULT_PARAMS);
   assert.deepEqual(clampParams(null), DEFAULT_PARAMS);
   assert.deepEqual(clampParams("animé"), DEFAULT_PARAMS);
+});
+
+test("clampParams valide les toggles : booléen strict, toute autre valeur → défaut", () => {
+  for (const key of TOGGLE_KEYS) {
+    assert.equal(clampParams({ [key]: true })[key], true, `${key} : true accepté`);
+    assert.equal(clampParams({ [key]: false })[key], false, `${key} : false accepté`);
+    // Chaînes, nombres, null, objets : jamais convertis, retour au défaut (false).
+    for (const raw of ["oui", "non", "true", "", 1, 0, "1", null, undefined, NaN, [], {}, [true]]) {
+      assert.equal(
+        clampParams({ [key]: raw })[key],
+        false,
+        `${key} : ${JSON.stringify(raw)} → défaut`,
+      );
+    }
+  }
+  // Un état v2 (13 clés) reste valide : les 4 clés v2.0.1 prennent leur défaut.
+  const v2State = clampParams({ zoom: 2, rotation: 30, stopRotation: undefined, blurEnabled: "oui" });
+  assert.equal(v2State.stopRotation, false);
+  assert.equal(v2State.blurEnabled, false);
+  assert.equal(v2State.blurAmount, 0.5);
+  assert.equal(v2State.blurOpacity, 0.5);
+  // Sliders du flou : bornés 0–1, jamais de NaN.
+  assert.equal(clampParams({ blurAmount: -1 }).blurAmount, 0);
+  assert.equal(clampParams({ blurAmount: 4 }).blurAmount, 1);
+  assert.equal(clampParams({ blurOpacity: -0.5 }).blurOpacity, 0);
+  assert.equal(clampParams({ blurOpacity: 7 }).blurOpacity, 1);
+  assert.equal(clampParams({ blurAmount: "0.25" }).blurAmount, 0.25);
+  for (const raw of [NaN, "abc", null, undefined, Infinity, {}]) {
+    assert.equal(clampParams({ blurAmount: raw }).blurAmount, 0.5, `blurAmount ${raw} → défaut`);
+    assert.equal(clampParams({ blurOpacity: raw }).blurOpacity, 0.5, `blurOpacity ${raw} → défaut`);
+  }
+});
+
+test("rotationPhaseStep : 0.6 · dt hors Stop rotation, 0 quand la rotation est stoppée", () => {
+  assert.equal(ROTATION_SPEED, 0.6, "même vitesse que le 0.6 · T de la v2.0.0");
+  const dt = 1 / 60;
+  assert.ok(Math.abs(rotationPhaseStep(dt, false) - 0.6 * dt) < 1e-15, "phase = 0.6 · dt");
+  assert.equal(rotationPhaseStep(dt, true), 0, "Stop rotation : la phase n'avance plus");
+  assert.equal(rotationPhaseStep(1, true), 0);
+  assert.equal(rotationPhaseStep(0, false), 0, "dt nul : aucun pas");
+  for (const raw of [NaN, -1, "abc", null, undefined, Infinity]) {
+    assert.equal(rotationPhaseStep(raw, false), 0, `dt invalide ${raw} : aucun pas`);
+  }
+  // Non-régression v2.0.0 : hors Stop rotation, sommer les pas redonne 0.6 · T.
+  let phase = 0;
+  let T = 0;
+  for (let i = 0; i < 120; i++) {
+    const step = 0.25 * dt;
+    T += step;
+    phase += rotationPhaseStep(step, false);
+  }
+  assert.ok(Math.abs(phase - ROTATION_SPEED * T) < 1e-12, "phase cumulée = 0.6 · T");
+  // Gel puis reprise : la phase ne bouge pas pendant le gel et repart de cette valeur.
+  const frozen = phase;
+  for (let i = 0; i < 30; i++) phase += rotationPhaseStep(0.25 * dt, true);
+  assert.equal(phase, frozen, "aucun saut pendant le gel");
+  phase += rotationPhaseStep(0.25 * dt, false);
+  assert.ok(Math.abs(phase - (frozen + 0.6 * 0.25 * dt)) < 1e-15, "reprise depuis la phase gelée");
 });

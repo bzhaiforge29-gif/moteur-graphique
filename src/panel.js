@@ -1,4 +1,4 @@
-// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (13 contrôles + presets),
+// Panneau de contrôle : construit le DOM depuis PARAM_SCHEMA (17 contrôles + presets),
 // câble pause/aléatoire/réinitialisation/export PNG, export vidéo WebM, partage par URL,
 // presets personnalisés (enregistrement, suppression, import/export JSON), les raccourcis
 // clavier et la sauvegarde des derniers réglages en localStorage. Aucune dépendance externe.
@@ -253,6 +253,7 @@ export function initPanel(engine, options = {}) {
     const schema = PARAM_SCHEMA[key];
     if (schema.type === "range") body.append(buildRangeField(key));
     else if (schema.type === "select") body.append(buildSelectField(key));
+    else if (schema.type === "toggle") body.append(buildToggleField(key));
   }
 
   body.append(
@@ -315,6 +316,26 @@ export function initPanel(engine, options = {}) {
     select.value = String(params[key]);
     fields.set(key, { input: select });
     return h("div", { class: "field" }, [h("label", { for: id, text: UI_LABELS[key] }), select]);
+  }
+
+  // Toggle (v2.0.1) : case à cocher #param-<clé>, libellé cliquable relié par for/id.
+  function buildToggleField(key) {
+    const id = controlId(key);
+    const input = h("input", {
+      type: "checkbox",
+      id,
+      class: "toggle",
+      on: { change: (event) => onToggleChange(key, event.target.checked) },
+    });
+    input.checked = params[key] === true;
+    const fieldEl = h("div", { class: "field field-toggle" }, [
+      h("label", { for: id, class: "toggle-label" }, [
+        input,
+        h("span", { class: "toggle-text", text: UI_LABELS[key] }),
+      ]),
+    ]);
+    fields.set(key, { input, fieldEl });
+    return fieldEl;
   }
 
   // ——— Palette ——————————————————————————————————————————————————————————
@@ -415,6 +436,18 @@ export function initPanel(engine, options = {}) {
     persist();
   }
 
+  // Toggle générique (v2.0.1) : stopRotation, blurEnabled. La valeur normalisée est
+  // toujours un booléen strict, et les sliders du flou suivent l'état du toggle.
+  function onToggleChange(key, checked) {
+    params = clampParams({ ...params, [key]: checked === true });
+    engine.setParams({ [key]: params[key] });
+    const entry = fields.get(key);
+    if (entry) entry.input.checked = params[key];
+    syncBlurControls();
+    setPresetCustom();
+    persist();
+  }
+
   // « Taille ASCII » n'a de sens qu'en mode ascii : curseur désactivé (et grisé) en dither.
   function syncRenderMode() {
     const entry = fields.get("asciiSize");
@@ -422,6 +455,18 @@ export function initPanel(engine, options = {}) {
     const ascii = params.renderMode === "ascii";
     entry.input.disabled = !ascii;
     if (entry.fieldEl) entry.fieldEl.classList.toggle("is-disabled", !ascii);
+  }
+
+  // v2.0.1 : les deux sliders du flou ne servent que si le flou est activé — désactivés
+  // (et grisés) quand blurEnabled est faux, leurs valeurs restant dans params.
+  function syncBlurControls() {
+    const enabled = params.blurEnabled === true;
+    for (const key of ["blurAmount", "blurOpacity"]) {
+      const entry = fields.get(key);
+      if (!entry) continue;
+      entry.input.disabled = !enabled;
+      if (entry.fieldEl) entry.fieldEl.classList.toggle("is-disabled", !enabled);
+    }
   }
 
   function syncAll() {
@@ -434,10 +479,13 @@ export function initPanel(engine, options = {}) {
         if (entry.output) entry.output.textContent = formatValue(key, params[key]);
       } else if (schema.type === "select") {
         entry.input.value = String(params[key]);
+      } else if (schema.type === "toggle") {
+        entry.input.checked = params[key] === true;
       }
     }
     syncPalette();
     syncRenderMode();
+    syncBlurControls();
   }
 
   // ——— Presets ——————————————————————————————————————————————————————————

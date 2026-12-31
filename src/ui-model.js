@@ -16,9 +16,13 @@ export const UI_LABELS = {
   gradientDistortion: "Déformation des gradients",
   zoom: "Zoom",
   rotation: "Rotation",
+  stopRotation: "Stop rotation",
   symmetry: "Symétrie",
   renderMode: "Mode de rendu",
   asciiSize: "Taille ASCII",
+  blurEnabled: "Flou",
+  blurAmount: "Intensité du flou",
+  blurOpacity: "Transparence du flou",
 };
 
 // Libellé de l'entrée « réglages manuels » du sélecteur de presets.
@@ -193,11 +197,17 @@ export function randomParams(rng = Math.random) {
     gradientDistortion: round2(between(0.2, 1.6)),
     zoom: round2(zoom),
     rotation: Math.trunc(between(0, 360)) % 360,
+    // v2.0.1 : l'aléatoire ne bascule pas les toggles (Stop rotation et Flou restent
+    // faux) ; les deux sliders du flou sont tirés pour être prêts si on active le flou.
+    stopRotation: false,
     symmetry: symmetryOptions[Math.trunc(between(0, symmetryOptions.length)) % symmetryOptions.length],
     // Mode d'affichage : l'aléatoire ne tire pas le mode (le panneau conserve celui
     // choisi par l'utilisateur) ; asciiSize est tiré dans 8..16 pour rester cohérent si
     // l'on passe ensuite en mode ASCII.
     renderMode: "dither",
     asciiSize: 8 + (Math.trunc(between(0, 9)) % 9),
+    blurEnabled: false,
+    blurAmount: round2(between(0.2, 0.9)),
+    blurOpacity: round2(between(0.2, 0.9)),
   });
 }

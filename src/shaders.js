@@ -7,12 +7,21 @@
 //                      l'index, palette, grain, encodage gamma
 //   ⑧ CELL_SHADER    : passe « cellule » du mode ASCII (SPEC-V2.md §3) — cible cols×rows,
 //                      relit t après bloom au centre de chaque cellule
+//   v2.0.1 : RENDER_BLUR_SHADER (flou gaussien RGB séparable du rendu final) et
+//            COMPOSITE_SHADER (out = mix(net, flou, blurOpacity)), utilisés seulement
+//            quand blurEnabled est vrai.
 
 export const MAX_PALETTE_STOPS = 6;
 export const BAYER_MATRIX_UNIFORM_MAX = 256; // 16 × 16
 export const BLOOM_THRESHOLD = 0.6;
 export const BLOOM_KNEE = 0.05;
 export const BLOOM_BLUR_ITERATIONS = 2; // H puis V, deux fois
+export const RENDER_BLUR_ITERATIONS = 1; // flou du rendu final : H puis V, une fois
+// Portée du flou à blurAmount = 1, en px CSS, répartie sur RENDER_BLUR_TAPS prises par
+// côté : le pas par prise reste sous-pixel (26/6 ≈ 4,3 px) et jamais aligné sur la
+// période d'une matrice de Bayer (2, 4, 8, 16) — sinon le dithering survivrait au flou.
+export const RENDER_BLUR_REACH = 26;
+export const RENDER_BLUR_TAPS = 6;
 
 export const VERTEX_SHADER = `#version 300 es
 // Triangle plein écran sans tampon : 3 sommets couvrant [-1,1]².
@@ -94,7 +103,9 @@ void main() {
   // §1 champ : gradient animé + fBm (le bruit dérive vers le haut).
   // v2 : l'angle du gradient reçoit l'offset uRotation (radians) ; v1 valait 0.3 rad
   // en dur, soit 17° (défaut = 0.29671 rad → continuité avec v1 à 1 % près).
-  float ang = 0.6 * T + uRotation;
+  // v2.0.1 : uRotation porte aussi la phase de rotation automatique (0.6 · T hors
+  // « Stop rotation »), pilotée par Engine : le shader ne l'ajoute plus lui-même.
+  float ang = uRotation;
   vec2 d = vec2(cos(ang), sin(ang));
   float g = 1.2 * dot(p2, d) + 0.30 * sin(0.7 * T);
   float g01 = clamp(0.5 + 0.5 * g, 0.0, 1.0);
@@ -205,6 +216,59 @@ void main() {
   srgb = clamp(srgb + gr * uGrainIntensity * 0.12 * wL, 0.0, 1.0);
 
   fragColor = vec4(srgb, 1.0);
+}
+`;
+
+// ——— ⑨ Flou du rendu final (v2.0.1, optionnel : blurEnabled) ————————————————
+// Flou gaussien séparable sur les trois canaux : le rendu final est écrit dans une
+// cible pleine résolution, flouté H puis V RENDER_BLUR_ITERATIONS fois, puis recomposé
+// par-dessus l'image nette. Le rayon est piloté par uDirection (pas d'une prise).
+// Le noyau est pris deux fois, la seconde décalée d'exactement 1 px le long de l'axe :
+// la moyenne des deux lattes annule toute composante de période 2 px — sans quoi un
+// pas voisin de 2 ou 4 px (donc aligné sur la grille de pixels) laisse survivre le
+// dithering de Bayer (alternance pair/impair) au lieu de le moyenner.
+export const RENDER_BLUR_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uSource;
+uniform vec2  uResolution;   // résolution de la cible (pleine résolution)
+uniform vec2  uDirection;   // pas d'une prise le long de l'axe : (step/w, 0) ou (0, step/h)
+
+out vec4 fragColor;
+
+// Gaussienne 13 prises, σ = 1.8 prises, poids normalisés (somme = 1).
+const float W[7] = float[7](0.22178, 0.19009, 0.11954, 0.05522, 0.018786, 0.00468, 0.000865);
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec2 texel = vec2(sign(uDirection.x) / uResolution.x, sign(uDirection.y) / uResolution.y);
+  vec3 sum = (texture(uSource, uv).rgb + texture(uSource, uv + texel).rgb) * W[0];
+  for (int i = 1; i < 7; i++) {
+    vec2 o = uDirection * float(i);
+    sum += W[i] * (texture(uSource, uv + o).rgb + texture(uSource, uv - o).rgb
+                 + texture(uSource, uv + o + texel).rgb + texture(uSource, uv - o + texel).rgb);
+  }
+  fragColor = vec4(sum * 0.5, 1.0);
+}
+`;
+
+// ——— ⑩ Composition net + flou (v2.0.1, optionnel : blurEnabled) ————————————
+// out = mix(net, flou, blurOpacity) : le flou est posé PAR-DESSUS l'image nette.
+export const COMPOSITE_SHADER = `#version 300 es
+precision highp float;
+
+uniform sampler2D uNet;      // rendu net (passe finale avant flou)
+uniform sampler2D uBlur;     // rendu flouté (même résolution)
+uniform vec2  uResolution;
+uniform float uOpacity;      // blurOpacity : 0 = net seul, 1 = flou plein
+
+out vec4 fragColor;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 net = texture(uNet, uv).rgb;
+  vec3 flou = texture(uBlur, uv).rgb;
+  fragColor = vec4(mix(net, flou, clamp(uOpacity, 0.0, 1.0)), 1.0);
 }
 `;
 

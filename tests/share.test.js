@@ -45,7 +45,7 @@ test("decodeState(encodeState(p)) redonne clampParams(p) pour tous les jeux d'es
     const hash = encodeState(input);
     const decoded = decodeState(hash);
     assert.deepEqual(decoded, expected, `${label} : aller-retour fidèle`);
-    assert.equal(Object.keys(decoded).length, 13, `${label} : 13 clés`);
+    assert.equal(Object.keys(decoded).length, 17, `${label} : 17 clés`);
     // Idempotence : réencoder l'état décodé redonne exactement le même fragment.
     assert.equal(encodeState(decoded), hash, `${label} : fragment stable`);
   }

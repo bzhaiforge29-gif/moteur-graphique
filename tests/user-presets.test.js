@@ -202,7 +202,7 @@ test("importPresets : ajout, mise à jour, entrées invalides et plafond", () =>
   assert.equal(valid.params.zoom, 6);
   assert.equal(valid.params.renderMode, "ascii");
   assert.equal(valid.params.asciiSize, 8);
-  assert.equal(Object.keys(valid.params).length, 13);
+  assert.equal(Object.keys(valid.params).length, 17);
 
   // Plafond : au-delà de 20, les nouvelles entrées sont ignorées (skipped).
   const full = fakeStorage();

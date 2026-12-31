@@ -4,13 +4,19 @@
 //   ③–⑥ flou gaussien séparable H puis V, deux itérations, ½ résolution
 //   ⑦ passe finale (canvas) : t′ = t + bloom × bloomIntensity, dithering de Bayer sur
 //     l'index, palette, grain, encodage gamma
-//   ⑧ mode ASCII (renderMode = "ascii", SPEC-V2.md §3) : passe « cellule » cols×rows lue
+//  ⑧ mode ASCII (renderMode = "ascii", SPEC-V2.md §3) : passe « cellule » cols×rows lue
 //     par readPixels, glyphes tracés sur un overlay canvas 2D au-dessus du canvas WebGL
+//  v2.0.1 : ⑨ flou du rendu (blurEnabled) — la passe finale écrit dans une cible pleine
+//     résolution (tg.sharp), flou gaussien séparable RGB H puis V, puis ⑩ composition
+//     mix(net, flou, blurOpacity) vers le canvas ; en mode ASCII le même flou est
+//     appliqué à l'overlay 2D (ctx.filter). Sans blurEnabled : aucune passe, aucune
+//     allocation, chemin strictement identique à la v2.0.0.
 // Redimensionnement DPR ≤ 2, boucle requestAnimationFrame, temps scène accumulé
-// (T += dt · speed), uniforms reliés aux 13 paramètres.
+// (T += dt · speed), phase de rotation propre (0.6 · dt · speed, figée par stopRotation),
+// uniforms reliés aux 17 paramètres.
 
 import { bayerAt, makeBayerMatrix } from "./bayer.js";
-import { clampParams, DEFAULT_PARAMS, rotationRadians, symmetryIndex } from "./params.js";
+import { clampParams, DEFAULT_PARAMS, rotationPhaseStep, rotationRadians, symmetryIndex } from "./params.js";
 import { hexToRgb } from "./palette.js";
 import {
   ASCII_RAMP,
@@ -29,15 +35,21 @@ import {
   BLUR_SHADER,
   FRAGMENT_SHADER,
   CELL_SHADER,
+  RENDER_BLUR_SHADER,
+  COMPOSITE_SHADER,
   MAX_PALETTE_STOPS,
   BAYER_MATRIX_UNIFORM_MAX,
   BLOOM_THRESHOLD,
   BLOOM_BLUR_ITERATIONS,
+  RENDER_BLUR_ITERATIONS,
+  RENDER_BLUR_REACH,
+  RENDER_BLUR_TAPS,
 } from "./shaders.js";
 
 const MAX_DPR = 2;
 const DT_MAX = 1 / 15; // 66 ms : pas de saut après onglet caché
 const BLOOM_DIVISOR = 2; // demi-résolution pour le bloom
+const ASCII_BLUR_MAX_PX = 10; // rayon CSS du flou ASCII à blurAmount = 1
 
 const SCENE_UNIFORMS = [
   "uResolution",
@@ -72,6 +84,11 @@ const FINAL_UNIFORMS = [
 // Passe « cellule » du mode ASCII (SPEC-V2.md §3).
 const CELL_UNIFORMS = ["uScene", "uBloom", "uGrid", "uBloomIntensity"];
 
+// Flou du rendu final et composition net + flou (v2.0.1).
+const RENDER_BLUR_UNIFORMS = ["uSource", "uResolution", "uDirection"];
+
+const COMPOSITE_UNIFORMS = ["uNet", "uBlur", "uResolution", "uOpacity"];
+
 export class Engine {
   // options.overlay : canvas 2D de l'overlay ASCII (élément #ascii-overlay de index.html).
   // Absent → l'Engine crée l'overlay et l'insère après le canvas.
@@ -90,6 +107,9 @@ export class Engine {
 
     this.params = clampParams(params);
     this.time = 0; // T, secondes « scène »
+    // Phase de rotation automatique du champ (radians) : n'avance que si stopRotation
+    // est faux ; gelée par « Stop rotation », reprise depuis cette valeur au dégel.
+    this.rotationPhase = 0;
     this.running = false;
     this._raf = 0;
     this._last = 0;
@@ -109,6 +129,7 @@ export class Engine {
     this._gridKey = "";
     this._asciiInterval = 0;
     this._asciiLast = -Infinity;
+    this._asciiBlur = null; // canvas hors écran pour le flou de l'overlay ASCII (v2.0.1)
     this._initOverlay(options.overlay);
 
     this._initGL();
@@ -198,6 +219,8 @@ export class Engine {
       blur: this._createProgram(BLUR_SHADER, BLUR_UNIFORMS),
       final: this._createProgram(FRAGMENT_SHADER, FINAL_UNIFORMS),
       cell: this._createProgram(CELL_SHADER, CELL_UNIFORMS),
+      renderBlur: this._createProgram(RENDER_BLUR_SHADER, RENDER_BLUR_UNIFORMS),
+      composite: this._createProgram(COMPOSITE_SHADER, COMPOSITE_UNIFORMS),
     };
     this.vao = gl.createVertexArray();
   }
@@ -270,11 +293,23 @@ export class Engine {
     const gl = this.gl;
     const t = this._targets;
     if (!t) return;
-    for (const target of [t.scene, t.bloomA, t.bloomB]) {
+    for (const key of ["scene", "bloomA", "bloomB", "sharp", "blurA", "blurB"]) {
+      const target = t[key];
+      if (!target) continue; // cibles du flou : créées seulement si blurEnabled
       gl.deleteFramebuffer(target.fbo);
       gl.deleteTexture(target.tex);
     }
     this._targets = null;
+  }
+
+  // Cibles pleine résolution du flou du rendu (v2.0.1) : net + deux cibles en ping-pong.
+  // Créées à la demande quand blurEnabled est vrai, jamais sinon (aucun coût mémoire).
+  _ensureBlurTargets(tg) {
+    if (tg.sharp) return tg;
+    tg.sharp = this._createTarget(tg.width, tg.height);
+    tg.blurA = this._createTarget(tg.width, tg.height);
+    tg.blurB = this._createTarget(tg.width, tg.height);
+    return tg;
   }
 
   _ensureTargets(width, height) {
@@ -409,8 +444,45 @@ export class Engine {
         ctx.fillText(ASCII_RAMP[i], (col + 0.5) * pitchX, y);
       }
     }
+    if (p.blurEnabled === true) this._blurAsciiOverlay();
     this._asciiLast = now;
     this._asciiCellCount = cols * rows;
+  }
+
+  // Flou du mode ASCII (v2.0.1) : l'overlay 2D est copié hors écran, flouté par le
+  // filtre du canvas 2D (rayon piloté par blurAmount) puis redessiné par-dessus la vue
+  // nette avec globalAlpha = blurOpacity. Sans blurEnabled, l'overlay reste intact.
+  _blurAsciiOverlay() {
+    const p = this.params;
+    const opacity = Math.max(0, Math.min(1, Number(p.blurOpacity) || 0));
+    const radius = Math.max(0, Math.min(1, Number(p.blurAmount) || 0)) * ASCII_BLUR_MAX_PX * this.dpr;
+    if (opacity <= 0 || radius <= 0) return;
+    const width = Math.max(1, this.overlay.width);
+    const height = Math.max(1, this.overlay.height);
+    let scratch = this._asciiBlur;
+    if (!scratch) {
+      scratch = document.createElement("canvas");
+      this._asciiBlur = scratch;
+    }
+    if (scratch.width !== width || scratch.height !== height) {
+      scratch.width = width;
+      scratch.height = height;
+    }
+    const sctx = scratch.getContext("2d");
+    if (!sctx) return;
+    // Copie de l'overlay net avant de le recouvrir du flou (sinon le flou s'auto-mange).
+    sctx.setTransform(1, 0, 0, 1, 0, 0);
+    sctx.globalAlpha = 1;
+    sctx.filter = "none";
+    sctx.clearRect(0, 0, width, height);
+    sctx.drawImage(this.overlay, 0, 0);
+    const ctx = this.ctx2d;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); // rayon et image en pixels physiques
+    ctx.globalAlpha = opacity;
+    ctx.filter = `blur(${radius.toFixed(2)}px)`;
+    ctx.drawImage(scratch, 0, 0);
+    ctx.restore(); // transform DPR, filtre et alpha remis dans l'état du tracé ASCII
   }
 
   // Met à jour les paramètres (fusion partielle possible), sans saut de phase.
@@ -470,7 +542,7 @@ export class Engine {
       if (u.uPalette) gl.uniform3fv(u.uPalette, this._paletteBuf);
       if (u.uPaletteCount) gl.uniform1i(u.uPaletteCount, count);
       if (u.uZoom) gl.uniform1f(u.uZoom, p.zoom);
-      if (u.uRotation) gl.uniform1f(u.uRotation, rotationRadians(p.rotation));
+      if (u.uRotation) gl.uniform1f(u.uRotation, rotationRadians(p.rotation) + this.rotationPhase);
       if (u.uSymmetry) gl.uniform1i(u.uSymmetry, symmetryIndex(p.symmetry));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
@@ -510,11 +582,17 @@ export class Engine {
       }
     }
 
-    // ——— ⑦ Passe finale → canvas ————————————————————————————————————————
+    // ——— ⑦ Passe finale → canvas (ou cible nette si le flou est actif) ————————
+    // v2.0.1 : blurEnabled, mode dither et intensité non nulle → la passe finale écrit
+    // dans une cible pleine résolution (tg.sharp) qui sert d'image nette à la
+    // composition ; sinon, chemin strictement identique à la v2.0.0 (écriture directe
+    // dans le canvas). Intensité nulle = aucun flou : le chemin v2.0.0 est repris.
+    const renderBlur = p.blurEnabled === true && p.renderMode !== "ascii" && p.blurAmount > 0;
+    if (renderBlur) this._ensureBlurTargets(tg);
     {
       const { program, uniforms: u } = this.programs.final;
       gl.useProgram(program);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, renderBlur ? tg.sharp.fbo : null);
       gl.viewport(0, 0, width, height);
       this._bindTexture(0, tg.scene.tex, u.uScene);
       this._bindTexture(1, tg.bloomA.tex, u.uBloom);
@@ -528,6 +606,51 @@ export class Engine {
       if (u.uPalette) gl.uniform3fv(u.uPalette, this._paletteBuf);
       if (u.uPaletteCount) gl.uniform1i(u.uPaletteCount, count);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // ——— ⑨–⑩ Flou du rendu (v2.0.1, seulement si blurEnabled) ————————————————
+    // Flou gaussien séparable RGB : sharp → blurB (H) → blurA (V), RENDER_BLUR_ITERATIONS
+    // fois ; le pas par prise suit blurAmount (0 = pas de flou), puis composition
+    // out = mix(net, flou, blurOpacity) vers le canvas. Le flou est posé par-dessus
+    // l'image nette : blurOpacity = 0 redonne exactement le rendu net.
+    if (renderBlur) {
+      // Pas par prise : portée max (RENDER_BLUR_REACH px CSS) répartie sur RENDER_BLUR_TAPS
+      // prises ; sous-pixel, il moyenne réellement le dithering au lieu de le conserver.
+      const step = (Math.max(0, p.blurAmount) * RENDER_BLUR_REACH * this.dpr) / RENDER_BLUR_TAPS;
+      {
+        const { program, uniforms: u } = this.programs.renderBlur;
+        gl.useProgram(program);
+        let source = tg.sharp.tex;
+        for (let iteration = 0; iteration < RENDER_BLUR_ITERATIONS; iteration++) {
+          // horizontal : source → blurB
+          gl.bindFramebuffer(gl.FRAMEBUFFER, tg.blurB.fbo);
+          gl.viewport(0, 0, width, height);
+          this._bindTexture(0, source, u.uSource);
+          if (u.uResolution) gl.uniform2f(u.uResolution, width, height);
+          if (u.uDirection) gl.uniform2f(u.uDirection, step / width, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+          // vertical : blurB → blurA
+          gl.bindFramebuffer(gl.FRAMEBUFFER, tg.blurA.fbo);
+          gl.viewport(0, 0, width, height);
+          this._bindTexture(0, tg.blurB.tex, u.uSource);
+          if (u.uResolution) gl.uniform2f(u.uResolution, width, height);
+          if (u.uDirection) gl.uniform2f(u.uDirection, 0, step / height);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          source = tg.blurA.tex;
+        }
+      }
+      {
+        const { program, uniforms: u } = this.programs.composite;
+        gl.useProgram(program);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, width, height);
+        this._bindTexture(0, tg.sharp.tex, u.uNet);
+        this._bindTexture(1, tg.blurA.tex, u.uBlur);
+        if (u.uResolution) gl.uniform2f(u.uResolution, width, height);
+        if (u.uOpacity) gl.uniform1f(u.uOpacity, p.blurOpacity);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
     }
 
     // ——— ⑧ Mode ASCII : overlay 2D au-dessus du canvas WebGL (masqué en mode dither) ——
@@ -608,7 +731,11 @@ export class Engine {
       const raw = (now - this._last) / 1000;
       const dt = Math.max(0, Math.min(Number.isFinite(raw) ? raw : 0, DT_MAX));
       this._last = now;
-      this.time += dt * this.params.speed;
+      const dtScene = dt * this.params.speed;
+      this.time += dtScene;
+      // Phase de rotation automatique : n'avance que hors « Stop rotation » ; au dégel
+      // elle reprend exactement d'où elle s'était arrêtée (aucun saut d'angle).
+      this.rotationPhase += rotationPhaseStep(dtScene, this.params.stopRotation);
       // Changement de DPR ou de taille sans événement resize (zoom navigateur, écran
       // secondaire) : la grille ASCII et l'overlay doivent suivre.
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
@@ -633,6 +760,7 @@ export class Engine {
     const gl = this.gl;
     this._destroyTargets();
     this._destroyCellTarget();
+    this._asciiBlur = null;
     for (const { program } of Object.values(this.programs)) gl.deleteProgram(program);
     gl.deleteVertexArray(this.vao);
   }
